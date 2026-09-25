@@ -100,6 +100,9 @@ type Invocation struct {
 	DeferResidue bool
 	// PlantFull plants AUDIT-3's decoys around the project, not only the minimal pair.
 	PlantFull bool
+	// Unbounded runs beside the bound on provisioning invocations: for a test whose checks must
+	// overlap, which a queue for the bound could keep apart.
+	Unbounded bool
 }
 
 // Result is what one invocation did.
@@ -270,7 +273,7 @@ func invoke(t *testing.T, inv Invocation) (Result, []string) {
 		}
 	}
 
-	if inv.Expect == Provisions {
+	if inv.Expect == Provisions && !inv.Unbounded {
 		provisioning <- struct{}{}
 
 		defer func() { <-provisioning }()
