@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -131,6 +132,36 @@ func TestEveryTargetTrustsTheCheckCA(t *testing.T) {
 	for _, name := range compose.CAVariables() {
 		if spec.Env[name] != compose.CAMountPath {
 			t.Errorf("%s = %q, want %s", name, spec.Env[name], compose.CAMountPath)
+		}
+	}
+}
+
+// TestATargetThatExitedAtOnceIsNoMembershipFailure: a target that exited by itself has left its network,
+// so a failed membership check is its exit, not a setup failure; a running target that fails the
+// check, or one whose state cannot be read, still fails the start.
+func TestATargetThatExitedAtOnceIsNoMembershipFailure(t *testing.T) {
+	t.Parallel()
+
+	checkErr := errors.New("network membership wrong")
+	readErr := errors.New("inspect failed")
+
+	cases := []struct {
+		name    string
+		readErr error
+		state   provision.State
+		fails   bool
+	}{
+		{name: "exited by itself", state: provision.State{ExitCode: 1}},
+		{name: "running", state: provision.State{Running: true}, fails: true},
+		{name: "state unreadable", readErr: readErr, fails: true},
+	}
+
+	for _, testCase := range cases {
+		err := membership(checkErr, testCase.state, testCase.readErr)
+		t.Logf("%s: %v", testCase.name, err)
+
+		if (err != nil) != testCase.fails || testCase.fails && !errors.Is(err, checkErr) {
+			t.Errorf("%s: membership = %v, want a failure naming the check: %v", testCase.name, err, testCase.fails)
 		}
 	}
 }
