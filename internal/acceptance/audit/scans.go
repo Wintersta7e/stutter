@@ -59,7 +59,13 @@ func (s *session) audit(t *testing.T, r *Result, before tagSnapshot) []string {
 		failures = append(failures, s.residueScan(t, *r, check)...)
 	}
 
+	failures = append(failures, s.decoysScan(t, check)...)
 	failures = append(failures, s.secretsScan(t, *r, check)...)
+
+	if s.inv.DSNDecoy != nil {
+		failures = append(failures, s.dsnScan(t, check)...)
+	}
+
 	r.AuditLines = s.lines
 
 	return failures
@@ -239,6 +245,42 @@ func (s *session) deferredResidue(r Result, check string) func(t *testing.T) {
 			t.Errorf("residue remaining=%d", remaining)
 		}
 	}
+}
+
+// decoysScan fails unless every planted decoy survived unchanged.
+func (s *session) decoysScan(t *testing.T, check string) []string {
+	t.Helper()
+
+	planted, survived := s.decoys.Verify(t)
+	failures := s.line(t, testgate.AuditDecoys, check, planted, survived)
+
+	switch {
+	case planted == 0:
+		failures = append(failures, "decoys planted=0: nothing was planted to survive")
+	case survived != planted:
+		failures = append(failures, errorf("decoys survived=%d of planted=%d", survived, planted))
+	default:
+	}
+
+	return failures
+}
+
+// dsnScan fails when the DSN decoy saw a connection or lost its sentinel.
+func (s *session) dsnScan(t *testing.T, check string) []string {
+	t.Helper()
+
+	connections := s.inv.DSNDecoy.Connections()
+	failures := s.line(t, testgate.AuditDSNDecoy, check, connections)
+
+	if connections != 0 {
+		failures = append(failures, errorf("dsn-decoy connections=%d", connections))
+	}
+
+	if !s.inv.DSNDecoy.SentinelIntact(t) {
+		failures = append(failures, "the DSN decoy's sentinel row changed")
+	}
+
+	return failures
 }
 
 // secretsScan fails when the sentinel reached stdout, stderr, a file the check wrote, or a docker

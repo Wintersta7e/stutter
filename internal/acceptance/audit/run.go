@@ -65,6 +65,8 @@ type Invocation struct {
 	BeforeStart func(containerID string)
 	// Project is the toy project copy the invocation runs against; its line image is handed to it.
 	Project *Project
+	// DSNDecoy, when set, is a database the invocation must never connect to.
+	DSNDecoy *DSNDecoy
 	// Env overrides the binary's environment.
 	Env map[string]string
 	// Canned are ShimCanned's answers, by the verb that is docker's first argument.
@@ -88,6 +90,8 @@ type Invocation struct {
 	Keep bool
 	// DeferResidue leaves the residue scan to Result.Gone.
 	DeferResidue bool
+	// PlantFull plants AUDIT-3's decoys around the project, not only the minimal pair.
+	PlantFull bool
 }
 
 // Result is what one invocation did.
@@ -185,6 +189,7 @@ func (o *Once) Run(t *testing.T, inv Invocation) Result {
 
 // session is one invocation's working state.
 type session struct {
+	decoys   *Decoys
 	docker   *dockertest.Docker
 	recorder *dockertest.Recorder
 	engine   dockertest.Engine
@@ -207,6 +212,12 @@ func invoke(t *testing.T, inv Invocation) (Result, []string) {
 	binary := engine.Binary(t, stutterPkg)
 	s := &session{engine: engine, docker: engine.Docker(t), inv: inv, sentinel: "sentinel" + randomHex(sentinelBytes)}
 	before := snapshotTags(t, s.engine, s.docker)
+
+	if inv.PlantFull && inv.Project != nil {
+		s.decoys = PlantFull(t, inv.Project.Dir)
+	} else {
+		s.decoys = PlantMinimal(t)
+	}
 
 	s.recorder = engine.Recorder(t)
 	s.host = startHook(t, s.recorder.Host(), s.beforeStart)

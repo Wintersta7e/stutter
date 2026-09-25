@@ -56,10 +56,7 @@ func TestAnAuditedInvocationPrintsItsLines(t *testing.T) {
 	}
 
 	want := []testgate.AuditKind{
-		testgate.AuditRecorder,
-		testgate.AuditTags,
-		testgate.AuditResidue,
-		testgate.AuditSecrets,
+		testgate.AuditRecorder, testgate.AuditTags, testgate.AuditResidue, testgate.AuditDecoys, testgate.AuditSecrets,
 	}
 	if got := kinds(t, r.AuditLines); !slices.Equal(got, want) {
 		t.Errorf("audit lines = %v, want %v", got, want)
