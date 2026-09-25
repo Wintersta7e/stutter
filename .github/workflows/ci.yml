@@ -103,10 +103,11 @@ jobs:
 
       - name: Test with race detection
         # Uncached, and counted: a cached pass proves nothing about this commit, and a skipped test
-        # prints the same "ok" as one that ran. The counter fails on any skip.
+        # prints the same "ok" as one that ran. The counter fails on any skip. The acceptance packages
+        # run in the Acceptance job, selected out here, never skipped.
         run: |
           make tree-snapshot TREE="$RUNNER_TEMP/tree"
-          make test
+          make test TEST_SET=unit
           make tree-check TREE="$RUNNER_TEMP/tree"
 
       - name: Coverage floor
@@ -121,6 +122,50 @@ jobs:
           name: coverage
           path: coverage.out
           if-no-files-found: error
+
+  acceptance:
+    name: Acceptance
+    runs-on: ubuntu-latest
+    # Twice the suite's measured wall time at four CPUs (75 min 33 s, package by package, 2026-09-25),
+    # rounded up to a whole minute.
+    timeout-minutes: 152
+    # One case drives a database directly as well as through the binary.
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: stutter
+          POSTGRES_PASSWORD: stutter
+          POSTGRES_DB: stutter
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U stutter"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      STUTTER_TEST_POSTGRES: postgres://stutter:stutter@127.0.0.1:5432/stutter?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: The engine the acceptance suite runs against
+        run: |
+          docker version
+          docker info
+
+      - name: Whole checks through the audited binary
+        # Every toy check here runs the product binary against the engine, audited; the counter fails
+        # any skip and requires audited invocations.
+        run: |
+          make tree-snapshot TREE="$RUNNER_TEMP/tree"
+          make test TEST_SET=acceptance
+          make tree-check TREE="$RUNNER_TEMP/tree"
 
   flake:
     name: Flake hunt
