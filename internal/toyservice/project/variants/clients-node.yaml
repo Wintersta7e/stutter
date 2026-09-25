@@ -1,0 +1,8 @@
+# The service under test replaced by a Node client of the TLS external service.
+services:
+  app:
+    build: !reset null
+    image: node:22-alpine@sha256:0a7108bf6c7bf5de370ffb1a3ed6be93d405b43ff159f681a8d18c0e2bc2e402
+    entrypoint: ["node", "-e"]
+    command:
+      - "fetch('https://rates.example.test/v1/rates/x').then(r => r.text()).then(() => setTimeout(() => {}, 3600000))"

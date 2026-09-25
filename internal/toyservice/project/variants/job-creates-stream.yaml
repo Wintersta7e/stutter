@@ -1,0 +1,18 @@
+# A job that creates the service's stream over the bus before the service starts.
+services:
+  stream-setup:
+    build:
+      context: .
+      dockerfile: service.Dockerfile
+    command: ["stream-job"]
+    environment:
+      NATS_URL: nats://bus:4222
+      STREAM: ORDERS
+    depends_on:
+      bus:
+        condition: service_started
+
+  app:
+    depends_on:
+      stream-setup:
+        condition: service_completed_successfully

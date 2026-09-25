@@ -1,0 +1,2 @@
+One message per file, named <order>.<subject>.<ext>; a <order>.<subject>.headers file beside a
+message carries its headers, one "Name: value" per line. A name beginning with a dot is skipped.

@@ -1,0 +1,32 @@
+# The target with every setting a check must override, drop or report.
+services:
+  app:
+    build:
+      context: .
+      dockerfile: kitchen.Dockerfile
+    entrypoint: ["/toysvc", "serve"]
+    command: !reset null
+    restart: always
+    healthcheck:
+      test: ["CMD", "/toysvc", "health", "line:7000"]
+      interval: 5s
+    ports:
+      - "127.0.0.1:18080:8080"
+    container_name: toy-kitchen-app
+    labels:
+      org.example.team: toys
+    extra_hosts:
+      - "legacy.example.test:192.0.2.10"
+    dns:
+      - 192.0.2.53
+    environment:
+      PASS: pa$$word
+      TOY_PASSTHROUGH:
+      HTTPS_PROXY: http://proxy.example.test:3128
+      SSL_CERT_FILE: /etc/ssl/compose.pem
+    volumes:
+      - ./shared:/shared
+      - kitchen-data:/kitchen
+
+volumes:
+  kitchen-data: {}
