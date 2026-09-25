@@ -78,7 +78,8 @@ func TestAnInterruptAfterTheFirstConsumerKeepsTheReport(t *testing.T) {
 	}
 
 	if !strings.Contains(r.Stderr, "stutter clean") || linesStarting(r.Stderr, "teardown container ") != 1 {
-		t.Errorf("stderr carries no interrupt line naming stutter clean, or no teardown line:\n%s", r.Stderr)
+		t.Errorf("stderr carries no interrupt line naming stutter clean, or no teardown line:\n%s\nstdout:\n%s",
+			r.Stderr, r.Stdout)
 	}
 }
 
