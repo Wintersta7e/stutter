@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wintersta7e/stutter/internal/acceptance/identity"
 	"github.com/Wintersta7e/stutter/internal/dockertest"
 )
 
@@ -27,9 +27,6 @@ const (
 	actionPoll     = 25 * time.Millisecond
 	cleanTimeout   = 5 * time.Minute
 )
-
-// checkStart is the stderr line naming a check's ID and its private directory.
-var checkStart = regexp.MustCompile(`(?m)^stutter: check id=([0-9a-f]+) dir=(\S+)$`)
 
 // Expect is what an invocation is expected to do to the engine.
 type Expect int
@@ -361,8 +358,8 @@ func (s *session) result(t *testing.T, cmd *exec.Cmd, waitErr error, elapsed tim
 		r.Signal = status.Signal()
 	}
 
-	if m := checkStart.FindStringSubmatch(r.Stderr); m != nil {
-		r.CheckID, r.PrivateDir = m[1], m[2]
+	if id, dir, err := identity.CheckStart(r.Stderr); err == nil {
+		r.CheckID, r.PrivateDir = id, dir
 		s.docker.OwnCheck(t, r.CheckID)
 	}
 
