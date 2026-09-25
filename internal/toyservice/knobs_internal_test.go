@@ -110,7 +110,11 @@ func knobCases() map[string]knobCase {
 		"TOY_MAX_DELIVER": {value: "1", check: func(t *testing.T, cfg Config) {
 			t.Helper()
 
-			equal(t, "MaxDeliver", consumerConfig(t, cfg, "planted").MaxDeliver, 1)
+			config := consumerConfig(t, cfg, "planted")
+			equal(t, "MaxDeliver", config.MaxDeliver, 1)
+
+			// One delivery leaves nothing to space out: the server refuses a schedule beside it.
+			equal(t, "BackOff entries", len(config.BackOff), 0)
 		}},
 		"TOY_BACKOFF": {value: "300ms,600ms", check: func(t *testing.T, cfg Config) {
 			t.Helper()

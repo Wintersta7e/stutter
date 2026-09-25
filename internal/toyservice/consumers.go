@@ -63,9 +63,14 @@ func (c Consumer) Config(k Knobs) jetstream.ConsumerConfig {
 		ack = jetstream.AckExplicitPolicy
 	}
 
-	// Redelivery settings mean nothing to a consumer that takes no acknowledgement.
+	// Redelivery settings mean nothing to a consumer that takes no acknowledgement, and the server
+	// refuses a schedule longer than the deliveries it may space out.
 	if ack == jetstream.AckNonePolicy {
 		backOff, maxDeliver = nil, 0
+	}
+
+	if maxDeliver > 0 && maxDeliver <= len(backOff) {
+		backOff = nil
 	}
 
 	config := jetstream.ConsumerConfig{

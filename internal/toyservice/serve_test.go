@@ -360,3 +360,16 @@ func TestServeDoesNoStartupReset(t *testing.T) {
 		t.Error("the claim taken before the start was gone after it: the service reset its guard")
 	}
 }
+
+func TestServeWithNoConsumerKeepsRunning(t *testing.T) {
+	t.Parallel()
+
+	r := newServiceRig(t, "m")
+	r.cfg.Knobs.Consumers = []string{}
+
+	select {
+	case err := <-r.start(t):
+		t.Fatalf("Serve() with no consumer returned %v, want it to run until stopped", err)
+	case <-time.After(3 * time.Second):
+	}
+}

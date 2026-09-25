@@ -692,6 +692,13 @@ func reverseName(ctx context.Context) string {
 // at once, without waiting out the other loops' fetches: a service that exits does so when it
 // decides to.
 func (s *service) pullAll(ctx context.Context, pulled []pulledConsumer, deps map[string]*Deps) error {
+	// A service that consumes nothing still runs until it is stopped.
+	if len(pulled) == 0 {
+		<-ctx.Done()
+
+		return nil
+	}
+
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
