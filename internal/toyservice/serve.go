@@ -40,6 +40,9 @@ const (
 	fetchWait      = 5 * time.Second
 	httpTimeout    = 10 * time.Second
 	startupDialMax = 5 * time.Second
+	// greetingWait outlasts a proxy's wait for a silent server's first byte: the proxy, not the
+	// service giving up, ends the wait.
+	greetingWait   = 10 * time.Second
 	streamPoll     = 200 * time.Millisecond
 	retryPause     = 100 * time.Millisecond
 	jitterMillis   = 1000
@@ -178,6 +181,10 @@ func (s *service) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+
+	// Before any consumer exists, so a check still waiting for this start's consumers is the one a
+	// never-greeting mail server's silence stops.
+	s.probes(ctx)
 
 	pulled, err := s.createConsumers(ctx, streamName)
 	if err != nil {
@@ -569,8 +576,6 @@ func (s *service) startupExtras(ctx context.Context) error {
 		s.log.Info("made a request the bus refuses", "refused", err != nil)
 	}
 
-	s.probes(ctx)
-
 	if k.DialLineAtStart {
 		if err := line.Probe(ctx, s.cfg.LineAddr); err != nil {
 			return fmt.Errorf("the line dependency is not answering at startup: %w", err)
@@ -610,7 +615,7 @@ func (s *service) probes(ctx context.Context) {
 
 // greeting dials addr and reports whether a server-first greeting line arrived.
 func greeting(ctx context.Context, addr string) bool {
-	ctx, cancel := context.WithTimeout(ctx, startupDialMax)
+	ctx, cancel := context.WithTimeout(ctx, greetingWait)
 	defer cancel()
 
 	var dialer net.Dialer
@@ -622,7 +627,7 @@ func greeting(ctx context.Context, addr string) bool {
 
 	defer func() { _ = conn.Close() }()
 
-	if conn.SetReadDeadline(time.Now().Add(startupDialMax)) != nil {
+	if conn.SetReadDeadline(time.Now().Add(greetingWait)) != nil {
 		return false
 	}
 
