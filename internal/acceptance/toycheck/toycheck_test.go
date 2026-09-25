@@ -498,11 +498,11 @@ func TestAPlainComposeCheckLeavesNothing(t *testing.T) {
 		t.Errorf("the check's private directory %s is still present: %v", state.result.PrivateDir, err)
 	}
 
-	ledgers := 0
+	var ledgers []string
 
-	walkErr := filepath.WalkDir(stateDir, func(_ string, entry fs.DirEntry, err error) error {
+	walkErr := filepath.WalkDir(stateDir, func(path string, entry fs.DirEntry, err error) error {
 		if err == nil && !entry.IsDir() {
-			ledgers++
+			ledgers = append(ledgers, path)
 		}
 
 		return err
@@ -511,10 +511,10 @@ func TestAPlainComposeCheckLeavesNothing(t *testing.T) {
 		t.Fatalf("walk the state directory: %v", walkErr)
 	}
 
-	t.Logf("files left in the state directory=%d", ledgers)
+	t.Logf("files left in the state directory=%d", len(ledgers))
 
-	if ledgers != 0 {
-		t.Errorf("the state directory still holds %d files after a check that kept nothing", ledgers)
+	if len(ledgers) != 0 {
+		t.Errorf("the state directory still holds %v after a check that kept nothing", ledgers)
 	}
 
 	r := audit.Run(t, audit.Invocation{Args: []string{"clean"}, StateDir: stateDir, Expect: audit.NoMutation})
