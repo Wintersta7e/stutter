@@ -232,6 +232,27 @@ jobs:
           code=$?
           set -e
           [ "$code" -ne 0 ] || { echo "::error::unknown command exited 0"; exit 1; }
+      - name: a compose check without --service is a setup error
+        run: |
+          set +e
+          ./stutter check --compose internal/toyservice/project/compose.yaml --stream ORDERS \
+            --corpus internal/toyservice/project/messages > /dev/null 2>&1
+          code=$?
+          set -e
+          echo "exit $code"
+          [ "$code" -eq 3 ] || { echo "::error::expected exit 3, got $code"; exit 1; }
+      - name: a compose check without an engine names Docker
+        env:
+          DOCKER_HOST: unix:///nonexistent.sock
+        run: |
+          set +e
+          ./stutter check --compose internal/toyservice/project/compose.yaml --service app --stream ORDERS \
+            --corpus internal/toyservice/project/messages > "$RUNNER_TEMP/engine.out" 2>&1
+          code=$?
+          set -e
+          echo "exit $code"
+          [ "$code" -eq 3 ] || { echo "::error::expected exit 3, got $code"; exit 1; }
+          grep -qi docker "$RUNNER_TEMP/engine.out" || { echo "::error::the output does not name Docker"; exit 1; }
 
   security:
     name: Dependencies and secrets
