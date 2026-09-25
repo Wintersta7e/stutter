@@ -7,10 +7,9 @@ import (
 	"github.com/Wintersta7e/stutter/internal/testgate"
 )
 
-// auditedInvocationsRequired arms the counter's audited-invocation condition. It stays false until
-// the first binary-level Docker test that runs inside the deletion audit lands: before that, zero
-// audited invocations is every run's truth, not a bypassed audit.
-const auditedInvocationsRequired = false
+// auditedInvocationsRequired arms the counter's audited-invocation condition: a Docker-suite run
+// with no audited binary invocation means the binary-level tests did not run through the audit.
+const auditedInvocationsRequired = true
 
 // staticAuditRequired arms the counter's static-audit condition. It stays false until the static
 // audit of the tree's spawners, verbs and mutators lands; from then on a run without its line means

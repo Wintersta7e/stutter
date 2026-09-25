@@ -36,6 +36,8 @@ func spawnersAllowed() map[string]string {
 		auditFile:                      "runs git ls-files",
 		decoyFile:                      "the test-decoy helper",
 		"internal/dockertest/build.go": "the build helper",
+		"internal/acceptance/audit/run.go": "the binary audit helper: runs the product binary under audit, " +
+			"and its clean of what a failed check left",
 	}
 }
 
