@@ -50,13 +50,14 @@ test: ## Race-enabled, shuffled, uncached, with coverage; every outcome counted,
 	fi
 	@[ "$(TEST_SET)" = all ] || [ "$(TEST_SET)" = unit ] || [ "$(TEST_SET)" = acceptance ] || \
 		{ echo "test: TEST_SET=$(TEST_SET) is not all, unit or acceptance" >&2; exit 2; }
+	@# Both sets run whatever the first one's outcome; the counter judges every event of both.
 	export STUTTER_TEST_COMPOSE_FLOOR="$(COMPOSE_FLOOR_DIR)/docker-compose"; { \
 		if [ "$(TEST_SET)" != acceptance ]; then \
 			$(GO) test -race -shuffle=on -count=1 -covermode=atomic -coverprofile=coverage.out -json \
-				$$($(GO) list ./... | grep -v '/internal/acceptance/'); \
+				$$($(GO) list ./... | grep -v '/internal/acceptance/') || true; \
 		fi; \
 		if [ "$(TEST_SET)" != unit ]; then \
-			$(GO) test -race -shuffle=on -count=1 -p 1 -timeout $(ACCEPTANCE_TIMEOUT) -json $(ACCEPTANCE_PKGS); \
+			$(GO) test -race -shuffle=on -count=1 -p 1 -timeout $(ACCEPTANCE_TIMEOUT) -json $(ACCEPTANCE_PKGS) || true; \
 		fi; \
 	} | $(TESTGATE) count $(if $(filter unit,$(TEST_SET)),-audited=excluded)
 
