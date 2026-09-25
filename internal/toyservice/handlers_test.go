@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -166,6 +167,27 @@ func embeddedBus(t *testing.T) *server.Server {
 	return bus
 }
 
+// jetStream opens a JetStream context on url for the test.
+//
+//nolint:ireturn // the client library models a JetStream context as an interface.
+func jetStream(t *testing.T, busURL string) jetstream.JetStream {
+	t.Helper()
+
+	conn, err := nats.Connect(busURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(conn.Close)
+
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return js
+}
+
 // lineServer starts an in-process line server seeded to 41 and returns its address.
 func lineServer(t *testing.T) string {
 	t.Helper()
@@ -291,24 +313,21 @@ func newRig(t *testing.T) *rig {
 
 	bus := embeddedBus(t)
 
-	guard, err := toy.NewGuard(t.Context(), bus.ClientURL())
+	claims, err := toyservice.OpenClaims(t.Context(), jetStream(t, bus.ClientURL()))
 	if err != nil {
-		t.Fatalf("toy.NewGuard() error = %v", err)
+		t.Fatalf("OpenClaims() error = %v", err)
 	}
-
-	t.Cleanup(guard.Close)
 
 	yardstick, err := toy.Connect(t.Context(), dsn)
 	if err != nil {
 		t.Fatalf("toy.Connect() error = %v", err)
 	}
 
-	yardstick.UseGuard(guard)
 	t.Cleanup(func() { yardstick.Close(cleanupCtx) })
 
 	return &rig{
 		deps: &toyservice.Deps{
-			PG: traced, Line: lineServer(t), HTTP: externals(t), Guard: guard, Toy: yardstick,
+			PG: traced, Line: lineServer(t), HTTP: externals(t), Claims: claims, Toy: yardstick,
 			RatesURL: "https://rates.example.test", StockURL: "http://stock.example.test", ReverseName: "toy-host",
 		},
 		trace:  trace,
@@ -482,9 +501,9 @@ func TestTheKVGuardedControlReusesTheToyYardstick(t *testing.T) {
 		t.Errorf("stock after a guarded redelivery = %d, want one decrement: %d", got, toy.StartingQty-3)
 	}
 
-	claimed, err := r.deps.Guard.Claim(t.Context(), 3)
+	claimed, err := r.deps.Claims.Claim(t.Context(), 3)
 	if err != nil || claimed {
-		t.Errorf("the claim on sequence 3 = %v, %v; want it already taken by the toy yardstick", claimed, err)
+		t.Errorf("the claim on sequence 3 = %v, %v; want it already taken by the first application", claimed, err)
 	}
 }
 
@@ -591,5 +610,60 @@ func TestEveryConsumerCarriesTheFixtureConfig(t *testing.T) {
 
 	if len(subjects) != len(want) {
 		t.Errorf("%d distinct subjects for %d consumers, want one each", len(subjects), len(want))
+	}
+}
+
+func TestARefusedClaimReadsNothing(t *testing.T) {
+	t.Parallel()
+
+	bus := embeddedBus(t)
+	js := jetStream(t, bus.ClientURL())
+
+	claims, err := toyservice.OpenClaims(t.Context(), js)
+	if err != nil {
+		t.Fatalf("OpenClaims() error = %v", err)
+	}
+
+	watcher, err := nats.Connect(bus.ClientURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(watcher.Close)
+
+	var reads, requests atomic.Int32
+
+	if _, err = watcher.Subscribe("$JS.API.>", func(m *nats.Msg) {
+		requests.Add(1)
+
+		if strings.Contains(m.Subject, ".GET.") {
+			reads.Add(1)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err = watcher.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	first, err := claims.Claim(t.Context(), 7)
+	if err != nil || !first {
+		t.Fatalf("the first claim = %v, %v; want taken", first, err)
+	}
+
+	claimed, err := claims.Claim(t.Context(), 7)
+	if err != nil || claimed {
+		t.Fatalf("the second claim = %v, %v; want refused", claimed, err)
+	}
+
+	if err := watcher.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Logf("bus API requests seen=%d", requests.Load())
+
+	if n := reads.Load(); n != 0 {
+		t.Errorf("a refused claim read the key back %d times; a redelivery would add a read", n)
 	}
 }

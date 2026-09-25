@@ -157,14 +157,12 @@ func (s *service) run(ctx context.Context) error {
 		return err
 	}
 
-	guard, err := toy.NewGuard(ctx, s.cfg.NATSURL)
+	claims, err := OpenClaims(ctx, s.js)
 	if err != nil {
-		return fmt.Errorf("open the claim guard: %w", err)
+		return err
 	}
 
-	defer guard.Close()
-
-	deps, closeDeps, err := s.dependencies(ctx, guard)
+	deps, closeDeps, err := s.dependencies(ctx, claims)
 	defer closeDeps()
 
 	if err != nil {
@@ -450,7 +448,7 @@ func jitter(backOff []time.Duration) []time.Duration {
 }
 
 // dependencies opens each selected consumer's connections. The returned func closes them all.
-func (s *service) dependencies(ctx context.Context, guard *toy.Guard) (map[string]*Deps, func(), error) {
+func (s *service) dependencies(ctx context.Context, claims *Claims) (map[string]*Deps, func(), error) {
 	var closers []func()
 
 	closeAll := func() {
@@ -464,7 +462,7 @@ func (s *service) dependencies(ctx context.Context, guard *toy.Guard) (map[strin
 	for _, c := range s.cfg.selected() {
 		d := &Deps{
 			Line: s.cfg.LineAddr, RatesURL: s.cfg.RatesURL, StockURL: s.cfg.StockURL, Knobs: s.cfg.Knobs,
-			HTTP: s.cfg.client(), Guard: guard,
+			HTTP: s.cfg.client(), Claims: claims,
 		}
 
 		if c.Name == "httpguard" {
@@ -498,7 +496,6 @@ func (s *service) extraDependencies(ctx context.Context, name string, d *Deps, c
 			return fmt.Errorf("connect the guarded consumer: %w", err)
 		}
 
-		yardstick.UseGuard(d.Guard)
 		d.Toy = yardstick
 
 		*closers = append(*closers, func() { yardstick.Close(context.WithoutCancel(ctx)) })

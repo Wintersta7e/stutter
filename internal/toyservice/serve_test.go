@@ -336,12 +336,10 @@ func TestServeDoesNoStartupReset(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	guard, err := toy.NewGuard(t.Context(), r.cfg.NATSURL)
+	guard, err := toyservice.OpenClaims(t.Context(), jetStream(t, r.cfg.NATSURL))
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	defer guard.Close()
 
 	claimedBefore, err := guard.Claim(t.Context(), 99)
 	if err != nil || !claimedBefore {

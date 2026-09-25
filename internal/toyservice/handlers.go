@@ -40,7 +40,7 @@ type Deps struct {
 	PG          *pgx.Conn
 	PG2         *pgx.Conn
 	HTTP        *http.Client
-	Guard       *toy.Guard
+	Claims      *Claims
 	Toy         *toy.Consumer
 	Line        string
 	RatesURL    string
@@ -150,9 +150,15 @@ func idempotent(ctx context.Context, d Delivery, deps *Deps) error {
 	return nil
 }
 
-// kvGuarded is the toy's own KV-guarded handler, unchanged: the yardstick.
+// kvGuarded is the toy's own non-idempotent handler, the yardstick, behind a claim on the message's
+// stream sequence in the bus's key/value store: a redelivery finds the claim taken and does nothing.
 func kvGuarded(ctx context.Context, d Delivery, deps *Deps) error {
-	message := replay.Message{Subject: toy.SubjectOrderGuarded, Payload: d.Payload, Seq: d.Seq}
+	claimed, err := deps.Claims.Claim(ctx, d.Seq)
+	if err != nil || !claimed {
+		return err
+	}
+
+	message := replay.Message{Subject: toy.SubjectOrderCreated, Payload: d.Payload, Seq: d.Seq}
 	if err := deps.Toy.Handle(ctx, message); err != nil {
 		return fmt.Errorf("kvguard: %w", err)
 	}
