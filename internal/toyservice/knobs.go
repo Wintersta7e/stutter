@@ -31,7 +31,8 @@ const (
 
 // ExitAt is when TOY_EXIT_AT makes the service exit.
 type ExitAt struct {
-	// When is "startup", "consumers", "delivery" or "done"; empty never exits.
+	// When is "startup", "consumers", "delivery" (once the N-th delivery is handled, before its ack) or
+	// "done" (after its ack); empty never exits.
 	When string
 	// N is the delivery a "delivery" or "done" exit counts to, process-wide.
 	N int
@@ -73,6 +74,9 @@ type Knobs struct {
 	Hang string
 	// Term is the consumer that answers every delivery with Term.
 	Term string
+	// ExitFirst is an order ID the service exits on, unacknowledged, when it is the first delivery of
+	// the start: only a run staging that message first reaches it.
+	ExitFirst string
 	// Consumers selects the consumers created; nil is all of them.
 	Consumers []string
 	// BackOff replaces every consumer's redelivery schedule; nil keeps the default.
@@ -101,6 +105,8 @@ type Knobs struct {
 	DialLineAtStart bool
 	// SecondDB makes planted also write to the second database.
 	SecondDB bool
+	// LineHalfClose makes planted's line client half-close once its request is sent.
+	LineHalfClose bool
 }
 
 // settings is everything the knob table fills.
@@ -188,8 +194,10 @@ func behaviourKnobs() []knob {
 		{name: "TOY_NONDETERMINISTIC", apply: text(func(s *settings) *string { return &s.knobs.Nondeterministic })},
 		{name: "TOY_HANG", apply: text(func(s *settings) *string { return &s.knobs.Hang })},
 		{name: "TOY_TERM", apply: text(func(s *settings) *string { return &s.knobs.Term })},
+		{name: "TOY_EXIT_FIRST", apply: text(func(s *settings) *string { return &s.knobs.ExitFirst })},
 		{name: "TOY_CALL_SIBLING", apply: text(func(s *settings) *string { return &s.knobs.CallSibling })},
 		{name: "TOY_SECOND_DB", apply: flag(func(s *settings) *bool { return &s.knobs.SecondDB })},
+		{name: "TOY_LINE_HALF_CLOSE", apply: flag(func(s *settings) *bool { return &s.knobs.LineHalfClose })},
 	}
 }
 

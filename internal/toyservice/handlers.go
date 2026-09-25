@@ -62,6 +62,15 @@ func decode(d Delivery) (toy.Order, error) {
 	return o, nil
 }
 
+// lineIncr increments the line counter, from a client that half-closes when the knob says so.
+func lineIncr(ctx context.Context, deps *Deps) (int, error) {
+	if deps.Knobs.LineHalfClose {
+		return line.IncrHalfClosed(ctx, deps.Line) //nolint:wrapcheck // planted names the line call.
+	}
+
+	return line.Incr(ctx, deps.Line) //nolint:wrapcheck // planted names the line call.
+}
+
 // planted is the read-modify-write the toy exists to catch: the new quantity is computed from the
 // one read, and every write carries a value the database or a dependency handed back — a sequence
 // id, the inserting transaction, the database's search_path, the line counter — so a reset that
@@ -96,7 +105,7 @@ func planted(ctx context.Context, d Delivery, deps *Deps) error {
 		return fmt.Errorf("planted: read the search path: %w", err)
 	}
 
-	counter, err := line.Incr(ctx, deps.Line)
+	counter, err := lineIncr(ctx, deps)
 	if err != nil {
 		return fmt.Errorf("planted: %w", err)
 	}

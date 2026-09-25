@@ -108,6 +108,16 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 
 	cfg.Job.NATSURL, cfg.Job.Stream = cfg.NATSURL, cfg.Stream
 
+	// A DSN may reach the service only in a mounted file, where no environment scan can read it.
+	if path := getenv("DATABASE_URL_FILE"); cfg.DatabaseURL == "" && path != "" {
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return Config{}, fmt.Errorf("%w: DATABASE_URL_FILE cannot be read", errKnob)
+		}
+
+		cfg.DatabaseURL = strings.TrimSpace(string(content))
+	}
+
 	return cfg, nil
 }
 
@@ -548,7 +558,9 @@ func (s *service) startupExtras(ctx context.Context) error {
 	}
 
 	if k.PublishAtStart {
-		_, err := s.js.Publish(ctx, "orders.startup", []byte(`{"order_id":"startup"}`))
+		// Under a fixed message ID, so a corpus message carrying the same ID is a duplicate.
+		_, err := s.js.Publish(ctx, "orders.startup", []byte(`{"order_id":"startup"}`),
+			jetstream.WithMsgID("toy-startup"))
 		s.log.Info("published at startup", "failed", err != nil)
 	}
 
@@ -586,10 +598,13 @@ func (s *service) probes(ctx context.Context) {
 		records, err := net.DefaultResolver.LookupMX(ctx, k.MXLookup)
 		s.log.Info("mx lookup", "records", len(records), "failed", err != nil)
 
+		// With no MX record the domain is its own mail server (RFC 5321, section 5.1).
+		host := k.MXLookup
 		if err == nil && len(records) > 0 {
-			host := strings.TrimSuffix(records[0].Host, ".")
-			s.log.Info("mail server greeting", "received", greeting(ctx, net.JoinHostPort(host, smtpPort)))
+			host = strings.TrimSuffix(records[0].Host, ".")
 		}
+
+		s.log.Info("mail server greeting", "received", greeting(ctx, net.JoinHostPort(host, smtpPort)))
 	}
 }
 
@@ -766,8 +781,8 @@ func (s *service) deliver(ctx context.Context, c Consumer, msg jetstream.Msg, de
 	n := int(s.deliveries.Add(1))
 	k := s.cfg.Knobs
 
-	if k.ExitAt.When == "delivery" && n == k.ExitAt.N {
-		return s.exit(fmt.Sprintf("delivery %d", n))
+	if err := s.exitBefore(n, msg); err != nil {
+		return err
 	}
 
 	if done := s.variant(ctx, c, msg); done {
@@ -788,12 +803,28 @@ func (s *service) deliver(ctx context.Context, c Consumer, msg jetstream.Msg, de
 		s.nondeterministic(ctx, deps)
 	}
 
+	// The n-th delivery's work is done and its message is not: the exit lands between the two.
+	if k.ExitAt.When == "delivery" && n == k.ExitAt.N {
+		return s.exit(fmt.Sprintf("delivery %d", n))
+	}
+
 	if err := msg.Ack(); err != nil {
 		s.log.Warn("ack failed", "consumer", c.Name)
 	}
 
 	if k.ExitAt.When == "done" && n == k.ExitAt.N {
 		return s.exit(fmt.Sprintf("done %d", n))
+	}
+
+	return nil
+}
+
+// exitBefore is the exit a knob asks for before the n-th delivery is handled, if any.
+func (s *service) exitBefore(n int, msg jetstream.Msg) error {
+	k := s.cfg.Knobs
+
+	if n == 1 && k.ExitFirst != "" && strings.Contains(string(msg.Data()), `"`+k.ExitFirst+`"`) {
+		return s.exit("first delivery " + k.ExitFirst)
 	}
 
 	return nil

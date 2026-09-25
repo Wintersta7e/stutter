@@ -3,6 +3,7 @@ package line_test
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -209,5 +210,50 @@ func TestProbeDialsOnce(t *testing.T) {
 
 	if err := line.Probe(t.Context(), ln.Addr().String()); err == nil {
 		t.Error("Probe() of a closed port returned nil, want an error")
+	}
+}
+
+// TestAHalfClosedIncrGetsItsReply: the half-closing client ends its side once the request is sent and
+// still reads the reply. The stand-in server answers only after the client's FIN, so a client that
+// never half-closes waits out its deadline.
+func TestAHalfClosedIncrGetsItsReply(t *testing.T) {
+	t.Parallel()
+
+	var config net.ListenConfig
+
+	ln, err := config.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+
+	t.Cleanup(func() { _ = ln.Close() })
+
+	requests := make(chan string, 2)
+
+	go func() {
+		for {
+			conn, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+
+			request, _ := io.ReadAll(conn) //nolint:errcheck // a reset client sent what it sent.
+			requests <- string(request)
+
+			_, _ = conn.Write([]byte("7\n")) //nolint:errcheck // the client may have gone.
+			_ = conn.Close()
+		}
+	}()
+
+	got, err := line.IncrHalfClosed(t.Context(), ln.Addr().String())
+	if err != nil || got != 7 || <-requests != "INCR\n" {
+		t.Fatalf("IncrHalfClosed() = %d, %v; want 7 after the server read INCR to its end", got, err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+
+	if _, err := line.Incr(ctx, ln.Addr().String()); err == nil {
+		t.Error("Incr() got a reply the server sends only after a half-close")
 	}
 }

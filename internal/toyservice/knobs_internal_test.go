@@ -2,6 +2,8 @@ package toyservice
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -172,8 +174,10 @@ func knobCases() map[string]knobCase {
 		"TOY_NONDETERMINISTIC":   text("planted", func(c Config) string { return c.Knobs.Nondeterministic }),
 		"TOY_HANG":               text("planted", func(c Config) string { return c.Knobs.Hang }),
 		"TOY_TERM":               text("planted", func(c Config) string { return c.Knobs.Term }),
+		"TOY_EXIT_FIRST":         text("ord-rmw-2", func(c Config) string { return c.Knobs.ExitFirst }),
 		"TOY_CALL_SIBLING":       text("http://notifier/", func(c Config) string { return c.Knobs.CallSibling }),
 		"TOY_SECOND_DB":          on(func(c Config) bool { return c.Knobs.SecondDB }),
+		"TOY_LINE_HALF_CLOSE":    on(func(c Config) bool { return c.Knobs.LineHalfClose }),
 		"LINE_LISTEN_DELAY": {value: "2s", check: func(t *testing.T, cfg Config) {
 			t.Helper()
 
@@ -253,5 +257,25 @@ func TestABadKnobValueNamesTheKnobNotTheValue(t *testing.T) {
 
 	if !strings.Contains(err.Error(), "TOY_MAX_DELIVER") || strings.Contains(err.Error(), secret) {
 		t.Errorf("the error %q must name the knob and never its value", err)
+	}
+}
+
+func TestADSNFileIsRead(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "dsn")
+	if err := os.WriteFile(path, []byte("postgres://toy@db:5432/toy\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := ConfigFromEnv(func(k string) string {
+		if k == "DATABASE_URL_FILE" {
+			return path
+		}
+
+		return ""
+	})
+	if err != nil || cfg.DatabaseURL != "postgres://toy@db:5432/toy" {
+		t.Errorf("ConfigFromEnv() = %q, %v; want the DSN the file holds", cfg.DatabaseURL, err)
 	}
 }

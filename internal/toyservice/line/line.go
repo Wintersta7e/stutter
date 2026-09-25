@@ -264,7 +264,7 @@ func load(dir string) (int, bool, error) {
 
 // Seed sets the counter of the server at addr to value.
 func Seed(ctx context.Context, addr string, value int) error {
-	reply, err := exchange(ctx, addr, "SEED "+strconv.Itoa(value))
+	reply, err := exchange(ctx, addr, "SEED "+strconv.Itoa(value), keepOpen)
 	if err != nil {
 		return err
 	}
@@ -278,12 +278,18 @@ func Seed(ctx context.Context, addr string, value int) error {
 
 // Get reads the counter of the server at addr.
 func Get(ctx context.Context, addr string) (int, error) {
-	return number(ctx, addr, "GET")
+	return number(ctx, addr, "GET", keepOpen)
 }
 
 // Incr increments the counter of the server at addr and returns the new value.
 func Incr(ctx context.Context, addr string) (int, error) {
-	return number(ctx, addr, "INCR")
+	return number(ctx, addr, "INCR", keepOpen)
+}
+
+// IncrHalfClosed is Incr from a client that half-closes once its request is sent, so the reply
+// crosses a connection whose client side has already ended.
+func IncrHalfClosed(ctx context.Context, addr string) (int, error) {
+	return number(ctx, addr, "INCR", halfClose)
 }
 
 // Probe dials addr once and hangs up, sending nothing.
@@ -299,8 +305,8 @@ func Probe(ctx context.Context, addr string) error {
 }
 
 // number sends a command whose reply is the counter.
-func number(ctx context.Context, addr, command string) (int, error) {
-	reply, err := exchange(ctx, addr, command)
+func number(ctx context.Context, addr, command string, afterSend func(net.Conn) error) (int, error) {
+	reply, err := exchange(ctx, addr, command, afterSend)
 	if err != nil {
 		return 0, err
 	}
@@ -313,8 +319,22 @@ func number(ctx context.Context, addr, command string) (int, error) {
 	return value, nil
 }
 
-// exchange sends one command on a connection of its own and reads the one-line reply.
-func exchange(ctx context.Context, addr, command string) (string, error) {
+// keepOpen leaves a connection open for its reply.
+func keepOpen(net.Conn) error { return nil }
+
+// halfClose ends a connection's client side once its request is sent.
+func halfClose(conn net.Conn) error {
+	tcp, ok := conn.(*net.TCPConn)
+	if !ok {
+		return nil
+	}
+
+	return tcp.CloseWrite() //nolint:wrapcheck // named with its command by exchange.
+}
+
+// exchange sends one command on a connection of its own, does afterSend to the connection, and
+// reads the one-line reply.
+func exchange(ctx context.Context, addr, command string, afterSend func(net.Conn) error) (string, error) {
 	var dialer net.Dialer
 
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
@@ -332,6 +352,10 @@ func exchange(ctx context.Context, addr, command string) (string, error) {
 
 	if _, err = conn.Write([]byte(command + "\n")); err != nil {
 		return "", fmt.Errorf("line: send %s: %w", command, err)
+	}
+
+	if err = afterSend(conn); err != nil {
+		return "", fmt.Errorf("line: after sending %s: %w", command, err)
 	}
 
 	reply, err := bufio.NewReader(conn).ReadString('\n')
