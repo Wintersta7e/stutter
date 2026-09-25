@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -226,7 +227,8 @@ type (
 		Labels map[string]string `json:"Labels"` //nolint:tagliatelle // the engine's own field name
 	}
 	inspectedState struct {
-		StartedAt string `json:"StartedAt"` //nolint:tagliatelle // the engine's own field name
+		Status string `json:"Status"` //nolint:tagliatelle // the engine's own field name
+		Pid    int    `json:"Pid"`    //nolint:tagliatelle // the engine's own field name
 	}
 )
 
@@ -239,8 +241,8 @@ type inspected struct {
 	Name   string            `json:"Name"`   //nolint:tagliatelle // the engine's own field name
 }
 
-// fingerprint is an object's identity, labels and start time, compared as text; empty when the
-// engine no longer holds it.
+// fingerprint is an object's identity, labels and running process, compared as text: a stop or a
+// restart changes the process. Empty when the engine no longer holds it.
 func fingerprint(t *testing.T, docker *dockertest.Docker, what dockertest.Object, id string) string {
 	t.Helper()
 
@@ -265,7 +267,7 @@ func fingerprint(t *testing.T, docker *dockertest.Docker, what dockertest.Object
 	}
 
 	if read.State != nil {
-		parts = append(parts, "started="+read.State.StartedAt)
+		parts = append(parts, "status="+read.State.Status, "pid="+strconv.Itoa(read.State.Pid))
 	}
 
 	return strings.Join(parts, "\n")

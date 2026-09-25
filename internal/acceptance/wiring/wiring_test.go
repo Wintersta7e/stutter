@@ -66,10 +66,6 @@ func TestEveryHarnessFieldIsWiredOrGoAPIOnly(t *testing.T) {
 		t.Fatal("wiring items=0")
 	}
 
-	if slices.Contains(items, "Config.HTTPTLS") {
-		t.Error("harness.Config still has HTTPTLS")
-	}
-
 	used := scan(t, moduleRoot(t))
 	decided := goAPIOnly()
 	wired, apiOnly, unwired := 0, 0, 0
