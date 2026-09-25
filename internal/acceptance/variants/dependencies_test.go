@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -772,20 +773,22 @@ func TestAHalfClosedRequestGetsItsReplyThroughTheRelay(t *testing.T) {
 
 	t.Logf("host mode %q", id.Mode)
 
-	if id.Mode == harness.ModeHostAlias.String() {
+	switch id.Mode {
+	case harness.ModeHostAlias.String():
 		for _, lines := range id.Rows {
 			if strings.Contains(lines[0], id.Mode) && strings.Contains(strings.Join(lines, "\n"), "half-close") {
 				return
 			}
 		}
 
-		t.Fatalf("host-alias mode without the half-close disclosure:\n%s", r.Stdout)
-	}
-
-	for _, c := range id.Consumers {
-		if c.Name == plantedConsumer && c.Bucket != report.BucketFail {
-			t.Errorf("planted: bucket %q, want fail: its line reply must arrive after the half-close\n%s", c.Bucket,
-				r.Stdout)
+		t.Errorf("host-alias mode without the half-close disclosure:\n%s", r.Stdout)
+	case harness.ModeGateway.String():
+		planted := slices.IndexFunc(id.Consumers, func(c identity.Consumer) bool { return c.Name == plantedConsumer })
+		if r.ExitCode != report.ExitFail || planted < 0 || id.Consumers[planted].Bucket != report.BucketFail {
+			t.Errorf("exit %d: want the planted consumer's FAIL, its line reply arriving after the half-close\n%s",
+				r.ExitCode, r.Stdout)
 		}
+	default:
+		t.Errorf("exit %d with no host mode rendered: the check never reached its topology\n%s", r.ExitCode, r.Stdout)
 	}
 }

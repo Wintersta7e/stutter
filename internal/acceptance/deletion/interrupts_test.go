@@ -22,6 +22,8 @@ const (
 	secondSignalGap = 300 * time.Millisecond
 	// goneWithin is how soon after the fatal signal nothing of the check may remain.
 	goneWithin = time.Second
+	// secondSignalBound is how soon after a second interrupt the process must be gone.
+	secondSignalBound = 500 * time.Millisecond
 	// pluginWait bounds the wait for the compose plugin to block on its model.
 	pluginWait = 5 * time.Minute
 	// pluginSettle lets the held plugin reach its read of the model before the kill.
@@ -100,8 +102,9 @@ func TestASecondInterruptThroughTheBinaryLeavesTheRestToTheSweep(t *testing.T) {
 	gone := first.Ended.Sub(second)
 	t.Logf("gone %v after the second interrupt; ended by %v", gone, first.Signal)
 
-	if first.Signal != syscall.SIGINT || gone > goneWithin {
-		t.Errorf("ended by %v %v after the second interrupt, want SIGINT within %v", first.Signal, gone, goneWithin)
+	if first.Signal != syscall.SIGINT || gone > secondSignalBound {
+		t.Errorf("ended by %v %v after the second interrupt, want SIGINT within %v", first.Signal, gone,
+			secondSignalBound)
 	}
 
 	t.Logf("ledger ops after the kill: %v", readLedger(t, first))

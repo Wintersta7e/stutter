@@ -67,9 +67,13 @@ func classCases() []Case {
 			rows:    []string{"K2"},
 		},
 		{
-			// On a dependency: the target under network_mode joins no network, so classification refuses
-			// its unresolvable datastore before any key is judged.
 			name:    "K3-network-mode",
+			overlay: app("    network_mode: host\n"),
+			names:   []string{"network_mode"},
+			rows:    []string{"K3"},
+		},
+		{
+			name:    "K3-network-mode-dependency",
 			overlay: "services:\n  line:\n    network_mode: host\n",
 			names:   []string{"network_mode"},
 			rows:    []string{"K3"},
