@@ -29,11 +29,16 @@ func snapshotTags(t *testing.T, engine dockertest.Engine, docker *dockertest.Doc
 	key, _ := engine.TestLabel()
 	tests := map[string]bool{}
 
-	for _, id := range docker.Listing(t, key).Images {
+	// Listed on both sides of the tag read: an image another test imports while the tags are read is
+	// a test image all the same, and missing it would read its later removal as a moved tag.
+	before := docker.Listing(t, key).Images
+	tags := docker.ImageTags(t)
+
+	for _, id := range append(before, docker.Listing(t, key).Images...) {
 		tests[id] = true
 	}
 
-	return tagSnapshot{tags: docker.ImageTags(t), tests: tests}
+	return tagSnapshot{tags: tags, tests: tests}
 }
 
 // labelCheck is the label selector of one check's resources.

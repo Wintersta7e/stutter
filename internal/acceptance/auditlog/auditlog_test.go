@@ -2,6 +2,7 @@ package auditlog_test
 
 import (
 	"errors"
+	"net/url"
 	"slices"
 	"testing"
 
@@ -115,5 +116,27 @@ func TestNothingScannedIsAFailure(t *testing.T) {
 		if !errors.Is(err, auditlog.ErrNothingScanned) {
 			t.Errorf("%s over nothing: error = %v, want ErrNothingScanned", name, err)
 		}
+	}
+}
+
+func TestAPinnedPullIsNotForeign(t *testing.T) {
+	t.Parallel()
+
+	pull := func(tag string) dockertest.Call {
+		return dockertest.Call{
+			Method: "POST", Path: "/v1.55/images/create", Query: url.Values{"fromImage": {"python"}, "tag": {tag}},
+			Targets: []string{"python:" + tag},
+		}
+	}
+
+	s := dockertest.Summary{Calls: 2, Foreign: []dockertest.Call{pull("sha256:79e7"), pull("3-alpine")}}
+
+	got, err := auditlog.Adopted(s, nil)
+	if err != nil {
+		t.Fatalf("Adopted() error = %v", err)
+	}
+
+	if got != 1 {
+		t.Errorf("foreign-touched = %d, want 1: the pull by tag can move a tag, the pull by digest cannot", got)
 	}
 }

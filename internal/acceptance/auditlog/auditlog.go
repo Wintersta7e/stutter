@@ -6,6 +6,7 @@ package auditlog
 
 import (
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -18,7 +19,8 @@ var ErrNothingScanned = errors.New("nothing was scanned")
 
 // Adopted is the recorder's foreign-touched count once the calls whose every target the invocation
 // adopted are removed: a clean or a sweep acts on what an earlier invocation created. An adopted
-// entry ending in "/" adopts every reference under it.
+// entry ending in "/" adopts every reference under it. A pinned pull is never foreign: it adds the
+// image a project names by digest and moves no tag, and the tags scan judges tags.
 func Adopted(s dockertest.Summary, adopted []string) (int, error) {
 	if s.Calls == 0 {
 		return 0, ErrNothingScanned
@@ -27,7 +29,8 @@ func Adopted(s dockertest.Summary, adopted []string) (int, error) {
 	count := 0
 
 	for _, c := range s.Foreign {
-		if !slices.ContainsFunc(c.Targets, func(target string) bool { return !owns(adopted, target) }) {
+		if pinnedPull(c) ||
+			!slices.ContainsFunc(c.Targets, func(target string) bool { return !owns(adopted, target) }) {
 			continue
 		}
 
@@ -35,6 +38,12 @@ func Adopted(s dockertest.Summary, adopted []string) (int, error) {
 	}
 
 	return count, nil
+}
+
+// pinnedPull reports an image pull by digest.
+func pinnedPull(c dockertest.Call) bool {
+	return c.Method == http.MethodPost && strings.HasSuffix(c.Path, "/images/create") &&
+		strings.HasPrefix(c.Query.Get("tag"), "sha256:")
 }
 
 // owns reports whether target is one of adopted, by exact name or under an adopted prefix.
