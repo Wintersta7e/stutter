@@ -20,6 +20,10 @@ import (
 	"github.com/Wintersta7e/stutter/internal/dockertest"
 )
 
+// CoverDirVariable names the directory the compose-path coverage audit collects coverage in; unset,
+// every invocation runs the plain artifact.
+const CoverDirVariable = "STUTTER_ACCEPTANCE_COVERDIR"
+
 // provisioning bounds how many provisioning invocations run at once in one test process: each is a
 // whole check's worth of containers, and a crowded engine turns timing-bound steps red.
 //
@@ -225,6 +229,7 @@ type session struct {
 	adopted        []string
 	adoptedListing dockertest.Listing
 	docker         *dockertest.Docker
+	coverDir       string
 	recorder       *dockertest.Recorder
 	engine         dockertest.Engine
 	shim           shim
@@ -243,9 +248,9 @@ func invoke(t *testing.T, inv Invocation) (Result, []string) {
 	t.Helper()
 
 	engine := dockertest.Require(t)
-	binary := engine.Binary(t, stutterPkg)
-
 	s := &session{engine: engine, docker: engine.Docker(t), inv: inv, sentinel: inv.Sentinel}
+	binary := s.binary(t)
+
 	if s.sentinel == "" {
 		s.sentinel = "sentinel" + randomHex(sentinelBytes)
 	}
@@ -287,6 +292,27 @@ func invoke(t *testing.T, inv Invocation) (Result, []string) {
 	return result, failures
 }
 
+// binary is the stutter binary the invocation runs: the plain artifact, or — when the compose-path
+// coverage audit names a directory and the invocation is a compose check — the instrumented one,
+// writing there. A reference or refusal invocation never writes into that directory.
+func (s *session) binary(t *testing.T) string {
+	t.Helper()
+
+	dir := os.Getenv(CoverDirVariable)
+	if dir == "" || !slices.Contains(s.inv.Args, "--compose") {
+		return s.engine.Binary(t, stutterPkg)
+	}
+
+	//nolint:gosec // the directory the person running the audit named for it.
+	if err := os.MkdirAll(dir, dirMode); err != nil {
+		t.Fatalf("make the coverage directory: %v", err)
+	}
+
+	s.coverDir = dir
+
+	return s.engine.CoveredBinary(t, stutterPkg)
+}
+
 // beforeStart records a start and calls the invocation's hook.
 func (s *session) beforeStart(id string) {
 	s.mu.Lock()
@@ -318,6 +344,10 @@ func (s *session) environment() []string {
 
 	if s.inv.Project != nil {
 		values["TOY_LINE_IMAGE"] = s.inv.Project.LineImage
+	}
+
+	if s.coverDir != "" {
+		values["GOCOVERDIR"] = s.coverDir
 	}
 
 	maps.Copy(values, s.inv.Env)

@@ -8,6 +8,9 @@ PKG ?= ./cmd/stutter
 # it (a dynamic artifact a test asks for by name), one in the environment does not, so no shell can
 # silently make the release dynamic.
 CGO = 0
+# Coverage instrumentation, a plain assignment like CGO: only a COVER=1 on make's command line builds
+# an instrumented binary, which only the compose-path coverage audit asks for.
+COVER = 0
 TESTGATE := $(GO) run ./tools/testgate
 # The one pin of the unreachable-function check, shared by CI and the local gate; go run leaves go.mod
 # untouched.
@@ -79,7 +82,7 @@ localproofs: ## List the proofs CI never compiles, and fail on a production file
 
 .PHONY: build
 build: ## Build the CLI: the one build of the product, static unless CGO=1 is passed to make
-	CGO_ENABLED=$(CGO) $(GO) build -trimpath -o $(BIN) $(PKG)
+	CGO_ENABLED=$(CGO) $(GO) build -trimpath $(if $(filter 1,$(COVER)),-cover -coverpkg=./...) -o $(BIN) $(PKG)
 
 .PHONY: static-check
 static-check: ## Fail unless $(BIN) was built without cgo and has no ELF interpreter
