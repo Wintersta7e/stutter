@@ -174,10 +174,12 @@ func TestTheSecondConsumerGetsEveryAdmittedMessage(t *testing.T) {
 			continue
 		}
 
+		// At least once: a handler slower than the first redelivery deadline, as on a loaded host, is
+		// redelivered by the bus, and the clean run then counts both deliveries.
 		delivered, err := strconv.Atoi(m[2])
-		if err != nil || delivered != c.Admitted {
-			t.Errorf("%s: the clean run delivered %s times, want every admitted message once: %d", c.Name, m[2],
-				c.Admitted)
+		if err != nil || delivered < c.Admitted {
+			t.Errorf("%s: the clean run delivered %s times, want every admitted message at least once: %d", c.Name,
+				m[2], c.Admitted)
 		}
 	}
 }

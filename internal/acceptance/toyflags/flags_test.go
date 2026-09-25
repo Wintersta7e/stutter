@@ -194,7 +194,7 @@ func TestARouteMakesItsHostRouted(t *testing.T) {
 	t.Parallel()
 
 	if h, ok := hostLine(read(t, routed(t)), "rates.example.test"); !ok || h.Routed == 0 {
-		t.Errorf("with a route, rates.example.test = %+v (found %t), want routed", h, ok)
+		t.Errorf("with a route, rates.example.test = %+v (found %t), want routed:\n%s", h, ok, routed(t).Stdout)
 	}
 
 	if h, ok := hostLine(read(t, gateOne(t)), "rates.example.test"); !ok || h.Routed != 0 {
@@ -223,7 +223,7 @@ func TestRoutesReachTheReport(t *testing.T) {
 
 	h, ok := hostLine(id, "rates.example.test")
 	if !ok || h.Calls == 0 || h.Routed == 0 {
-		t.Errorf("rates.example.test = %+v (found %t), want calls and routed counts", h, ok)
+		t.Errorf("rates.example.test = %+v (found %t), want calls and routed counts:\n%s", h, ok, r.Stdout)
 	}
 
 	offScript := false
