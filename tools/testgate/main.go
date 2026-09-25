@@ -3,7 +3,7 @@
 // exits 1 when its gate fails.
 //
 //	git ls-files -z | testgate builddef [extra paths...]
-//	go test -json ./... | testgate count [-docker=suite|excluded]
+//	go test -json ./... | testgate count [-docker=suite|excluded] [-audited=required|excluded]
 //	go test -json -run ... | testgate expect -test T -action pass|fail|skip [-reason P]
 //	go list -test -json ./... | testgate flakeset
 //	deadcode -json ./cmd/stutter | testgate deadcode <baseline file>

@@ -11,6 +11,12 @@ import (
 // with no audited binary invocation means the binary-level tests did not run through the audit.
 const auditedInvocationsRequired = true
 
+// The -audited values: whether the run's package set holds the audited acceptance packages.
+const (
+	auditedRequired = "required"
+	auditedExcluded = "excluded"
+)
+
 // staticAuditRequired arms the counter's static-audit condition. It stays false until the static
 // audit of the tree's spawners, verbs and mutators lands; from then on a run without its line means
 // that audit did not run.
@@ -18,30 +24,9 @@ const staticAuditRequired = false
 
 // count counts go test -json on stdin and fails on any skip, failure or missing audit.
 func count(args []string, s streams) int {
-	flags := flag.NewFlagSet("count", flag.ContinueOnError)
-	flags.SetOutput(s.stderr)
-	docker := flags.String("docker", string(testgate.DockerSuite),
-		"suite: the run includes the Docker suite; excluded: its package set leaves every Docker package out")
-
-	if err := flags.Parse(args); err != nil {
+	opts, ok := countOptions(args, s)
+	if !ok {
 		return exitUsage
-	}
-
-	mode := testgate.DockerMode(*docker)
-	if mode != testgate.DockerSuite && mode != testgate.DockerExcluded {
-		fmt.Fprintf(s.stderr, "count: -docker=%s is neither %s nor %s\n", mode, testgate.DockerSuite,
-			testgate.DockerExcluded)
-
-		return exitUsage
-	}
-
-	optOut := s.getenv(testgate.OptOutVariable) == testgate.OptOutValue
-	opts := testgate.Options{
-		Docker:         mode,
-		OptOut:         optOut,
-		CI:             s.getenv("GITHUB_ACTIONS") == "true",
-		RequireAudited: auditedInvocationsRequired && mode == testgate.DockerSuite && !optOut,
-		RequireStatic:  staticAuditRequired && mode == testgate.DockerSuite,
 	}
 
 	tally, err := testgate.Count(s.stdin)
@@ -62,6 +47,46 @@ func count(args []string, s streams) int {
 	}
 
 	return exitPass
+}
+
+// countOptions reads count's flags and environment; false means a usage error, already reported.
+func countOptions(args []string, s streams) (testgate.Options, bool) {
+	flags := flag.NewFlagSet("count", flag.ContinueOnError)
+	flags.SetOutput(s.stderr)
+	docker := flags.String("docker", string(testgate.DockerSuite),
+		"suite: the run includes the Docker suite; excluded: its package set leaves every Docker package out")
+	audited := flags.String("audited", auditedRequired,
+		auditedRequired+": the run includes the audited acceptance packages; "+auditedExcluded+
+			": its package set leaves them to a job of their own")
+
+	if err := flags.Parse(args); err != nil {
+		return testgate.Options{}, false
+	}
+
+	mode := testgate.DockerMode(*docker)
+	if mode != testgate.DockerSuite && mode != testgate.DockerExcluded {
+		fmt.Fprintf(s.stderr, "count: -docker=%s is neither %s nor %s\n", mode, testgate.DockerSuite,
+			testgate.DockerExcluded)
+
+		return testgate.Options{}, false
+	}
+
+	if *audited != auditedRequired && *audited != auditedExcluded {
+		fmt.Fprintf(s.stderr, "count: -audited=%s is neither %s nor %s\n", *audited, auditedRequired, auditedExcluded)
+
+		return testgate.Options{}, false
+	}
+
+	optOut := s.getenv(testgate.OptOutVariable) == testgate.OptOutValue
+
+	return testgate.Options{
+		Docker: mode,
+		OptOut: optOut,
+		CI:     s.getenv("GITHUB_ACTIONS") == "true",
+		RequireAudited: auditedInvocationsRequired && mode == testgate.DockerSuite && !optOut &&
+			*audited == auditedRequired,
+		RequireStatic: staticAuditRequired && mode == testgate.DockerSuite,
+	}, true
 }
 
 // expect checks one named test's single outcome in go test -json on stdin.

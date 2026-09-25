@@ -11,6 +11,13 @@ CGO = 0
 # Coverage instrumentation, a plain assignment like CGO: only a COVER=1 on make's command line builds
 # an instrumented binary, which only the compose-path coverage audit asks for.
 COVER = 0
+# Which packages make test runs: all, unit (every package but the acceptance tree) or acceptance. CI
+# gives each of the last two a job of its own; locally both run. The acceptance packages drive whole
+# checks through the binary, far past go test's default bound, one package at a time: each already
+# runs as many checks at once as the engine can hold.
+TEST_SET ?= all
+ACCEPTANCE_PKGS := ./internal/acceptance/...
+ACCEPTANCE_TIMEOUT ?= 3h
 TESTGATE := $(GO) run ./tools/testgate
 # The one pin of the unreachable-function check, shared by CI and the local gate; go run leaves go.mod
 # untouched.
@@ -41,9 +48,17 @@ test: ## Race-enabled, shuffled, uncached, with coverage; every outcome counted,
 	@if [ "$${STUTTER_TEST_DOCKER:-}" != skip ]; then \
 		$(MAKE) --no-print-directory compose-floor DEST="$(COMPOSE_FLOOR_DIR)"; \
 	fi
-	STUTTER_TEST_COMPOSE_FLOOR="$(COMPOSE_FLOOR_DIR)/docker-compose" \
-		$(GO) test -race -shuffle=on -count=1 -covermode=atomic -coverprofile=coverage.out -json ./... | \
-		$(TESTGATE) count
+	@[ "$(TEST_SET)" = all ] || [ "$(TEST_SET)" = unit ] || [ "$(TEST_SET)" = acceptance ] || \
+		{ echo "test: TEST_SET=$(TEST_SET) is not all, unit or acceptance" >&2; exit 2; }
+	export STUTTER_TEST_COMPOSE_FLOOR="$(COMPOSE_FLOOR_DIR)/docker-compose"; { \
+		if [ "$(TEST_SET)" != acceptance ]; then \
+			$(GO) test -race -shuffle=on -count=1 -covermode=atomic -coverprofile=coverage.out -json \
+				$$($(GO) list ./... | grep -v '/internal/acceptance/'); \
+		fi; \
+		if [ "$(TEST_SET)" != unit ]; then \
+			$(GO) test -race -shuffle=on -count=1 -p 1 -timeout $(ACCEPTANCE_TIMEOUT) -json $(ACCEPTANCE_PKGS); \
+		fi; \
+	} | $(TESTGATE) count $(if $(filter unit,$(TEST_SET)),-audited=excluded)
 
 .PHONY: compose-floor
 compose-floor: ## Install the oldest supported compose plugin as $(DEST)/docker-compose, checksum verified
