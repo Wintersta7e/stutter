@@ -13,8 +13,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -52,6 +55,50 @@ type Project struct {
 // Overlay is the path of one of the project's variant overlays in the copy.
 func (p Project) Overlay(name string) string {
 	return filepath.Join(p.Dir, "variants", name+".yaml")
+}
+
+// Args is a command against the toy with exactly its four names, every overlay as a further --compose
+// after the project's own file, then extra.
+func (p Project) Args(command string, overlays []string, extra ...string) []string {
+	args := []string{command, "--compose", p.Compose}
+	for _, overlay := range overlays {
+		args = append(args, "--compose", overlay)
+	}
+
+	args = append(args, "--service", "app", "--stream", "ORDERS", "--corpus", p.Messages)
+
+	return append(args, extra...)
+}
+
+// Write writes a file into the copy and returns its path.
+func (p Project) Write(t *testing.T, name, content string) string {
+	t.Helper()
+
+	path := filepath.Join(p.Dir, name)
+	if err := os.MkdirAll(filepath.Dir(path), dirMode); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(path, []byte(content), fileMode); err != nil {
+		t.Fatal(err)
+	}
+
+	return path
+}
+
+// Knobs writes an overlay setting environment variables on one service and returns its path.
+func (p Project) Knobs(t *testing.T, service string, env map[string]string) string {
+	t.Helper()
+
+	var overlay strings.Builder
+
+	overlay.WriteString("services:\n  " + service + ":\n    environment:\n")
+
+	for _, key := range slices.Sorted(maps.Keys(env)) {
+		overlay.WriteString("      " + key + ": " + strconv.Quote(env[key]) + "\n")
+	}
+
+	return p.Write(t, "variants/knobs-"+service+"-"+randomHex(projectBytes)+".yaml", overlay.String())
 }
 
 // Fixture copies the toy compose project's files into the test's temp directory, drops the static

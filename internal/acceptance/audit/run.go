@@ -20,12 +20,19 @@ import (
 	"github.com/Wintersta7e/stutter/internal/dockertest"
 )
 
+// provisioning bounds how many provisioning invocations run at once in one test process: each is a
+// whole check's worth of containers, and a crowded engine turns timing-bound steps red.
+//
+//nolint:gochecknoglobals // one bound for the test process, whichever package's tests run.
+var provisioning = make(chan struct{}, maxProvisioning)
+
 // Bounds on one invocation, and the size of its secret.
 const (
-	sentinelBytes  = 8
-	defaultTimeout = 30 * time.Minute
-	actionPoll     = 25 * time.Millisecond
-	cleanTimeout   = 5 * time.Minute
+	maxProvisioning = 4
+	sentinelBytes   = 8
+	defaultTimeout  = 30 * time.Minute
+	actionPoll      = 25 * time.Millisecond
+	cleanTimeout    = 5 * time.Minute
 )
 
 // Expect is what an invocation is expected to do to the engine.
@@ -70,6 +77,10 @@ type Invocation struct {
 	Canned map[string]string
 	// StateDir is the state directory; empty makes one for this invocation alone.
 	StateDir string
+	// Sentinel is the secret planted in the compose environment; empty makes a random one.
+	Sentinel string
+	// Dir is the binary's working directory; empty is the test's.
+	Dir string
 	// Args are the binary's arguments.
 	Args []string
 	// Actions are done to the running binary, in order.
@@ -101,6 +112,9 @@ type Result struct {
 	Docker *dockertest.Docker
 	// gone rescans the residue for Gone.
 	gone func(t *testing.T)
+	// Ended is when the binary exited; it carries the monotonic reading, so only subtract it from
+	// another time taken in this process.
+	Ended time.Time
 	// Stdout and Stderr are what the binary wrote.
 	Stdout, Stderr string
 	// CheckID and PrivateDir come from the check-start line; empty when none was printed.
@@ -167,12 +181,28 @@ type Once struct {
 func (o *Once) Run(t *testing.T, inv Invocation) Result {
 	t.Helper()
 
+	return o.Do(t, func(t *testing.T) Result {
+		t.Helper()
+
+		return Run(t, inv)
+	})
+}
+
+// Do runs run, which makes one audited invocation and whatever reads surround it, the first time it is
+// called, and returns its result every time.
+func (o *Once) Do(t *testing.T, run func(t *testing.T) Result) Result {
+	t.Helper()
+
 	o.once.Do(func() {
+		// A test that already failed cannot tell its own failure from the invocation's; the audit
+		// reported every failure of the invocation in that test either way.
+		wasFailed := t.Failed()
+
 		o.failed = t.Name() + " stopped before the shared invocation finished"
-		o.result = Run(t, inv)
+		o.result = run(t)
 
 		o.failed = ""
-		if t.Failed() {
+		if !wasFailed && t.Failed() {
 			o.failed = "the shared invocation failed in " + t.Name()
 		}
 	})
@@ -186,19 +216,23 @@ func (o *Once) Run(t *testing.T, inv Invocation) Result {
 
 // session is one invocation's working state.
 type session struct {
-	decoys   *Decoys
-	docker   *dockertest.Docker
-	recorder *dockertest.Recorder
-	engine   dockertest.Engine
-	shim     shim
-	host     string
-	stateDir string
-	tempDir  string
-	sentinel string
-	started  []string
-	lines    []string
-	inv      Invocation
-	mu       sync.Mutex
+	decoys *Decoys
+	// adopted is what the adopted checks owned when the invocation began; adoptedListing is the same
+	// resources by type.
+	adopted        []string
+	adoptedListing dockertest.Listing
+	docker         *dockertest.Docker
+	recorder       *dockertest.Recorder
+	engine         dockertest.Engine
+	shim           shim
+	host           string
+	stateDir       string
+	tempDir        string
+	sentinel       string
+	started        []string
+	lines          []string
+	inv            Invocation
+	mu             sync.Mutex
 }
 
 // invoke runs the invocation and returns every audit condition it broke.
@@ -207,7 +241,12 @@ func invoke(t *testing.T, inv Invocation) (Result, []string) {
 
 	engine := dockertest.Require(t)
 	binary := engine.Binary(t, stutterPkg)
-	s := &session{engine: engine, docker: engine.Docker(t), inv: inv, sentinel: "sentinel" + randomHex(sentinelBytes)}
+
+	s := &session{engine: engine, docker: engine.Docker(t), inv: inv, sentinel: inv.Sentinel}
+	if s.sentinel == "" {
+		s.sentinel = "sentinel" + randomHex(sentinelBytes)
+	}
+
 	before := snapshotTags(t, s.engine, s.docker)
 
 	if inv.PlantFull && inv.Project != nil {
@@ -231,6 +270,13 @@ func invoke(t *testing.T, inv Invocation) (Result, []string) {
 		}
 	}
 
+	if inv.Expect == Provisions {
+		provisioning <- struct{}{}
+
+		defer func() { <-provisioning }()
+	}
+
+	s.adopted = s.adoptedNow(t)
 	result := s.execute(t, binary)
 	s.sweepAfter(t, binary, &result)
 	failures := s.audit(t, &result, before)
@@ -307,7 +353,7 @@ func (s *session) execute(t *testing.T, binary string) Result {
 	stdout, stderr := create(t, stdoutPath), create(t, stderrPath)
 
 	cmd := exec.CommandContext(ctx, binary, s.inv.Args...) //nolint:gosec // the product binary the build helper made.
-	cmd.Env = s.environment()
+	cmd.Env, cmd.Dir = s.environment(), s.inv.Dir
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 
 	start := time.Now()
@@ -334,7 +380,10 @@ func (s *session) execute(t *testing.T, binary string) Result {
 	_ = stdout.Close()
 	_ = stderr.Close()
 
-	return s.result(t, cmd, waitErr, elapsed, stdoutPath, stderrPath)
+	r := s.result(t, cmd, waitErr, elapsed, stdoutPath, stderrPath)
+	r.Ended = start.Add(elapsed)
+
+	return r
 }
 
 // result reads what the finished binary left.

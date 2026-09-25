@@ -94,9 +94,8 @@ func (s *session) recorderScan(t *testing.T, r Result, check string) []string {
 	t.Helper()
 
 	summary := s.recorder.Summary(r.CheckID)
-	adopted := s.adopted(t)
 
-	foreign, err := auditlog.Adopted(summary, adopted)
+	foreign, err := auditlog.Adopted(summary, s.adopted)
 	if errors.Is(err, auditlog.ErrNothingScanned) {
 		foreign = 0
 	}
@@ -135,8 +134,9 @@ func (s *session) recorderScan(t *testing.T, r Result, check string) []string {
 	return failures
 }
 
-// adopted is everything the adopted checks own: their image scheme and their labelled resources.
-func (s *session) adopted(t *testing.T) []string {
+// adoptedNow is everything the adopted checks own before the invocation acts on them: their image
+// scheme and their labelled resources.
+func (s *session) adoptedNow(t *testing.T) []string {
 	t.Helper()
 
 	var out []string
@@ -148,9 +148,21 @@ func (s *session) adopted(t *testing.T) []string {
 		for _, list := range [][]string{listing.Containers, listing.Networks, listing.Volumes, listing.Images} {
 			out = append(out, list...)
 		}
+
+		s.adoptedListing = appendListing(s.adoptedListing, listing)
 	}
 
 	return out
+}
+
+// appendListing is a with every resource of b added.
+func appendListing(a, b dockertest.Listing) dockertest.Listing {
+	a.Containers = append(a.Containers, b.Containers...)
+	a.Networks = append(a.Networks, b.Networks...)
+	a.Volumes = append(a.Volumes, b.Volumes...)
+	a.Images = append(a.Images, b.Images...)
+
+	return a
 }
 
 // tagsScan fails on a tag that existed before the invocation and moved.
@@ -174,24 +186,21 @@ func (s *session) tagsScan(t *testing.T, before tagSnapshot, check string) []str
 	return failures
 }
 
-// residue scans what the invocation created and what carries its label, adopted checks included.
+// residue scans what the invocation created and what carries its label, adopted checks included:
+// what they held when the invocation began, and what carries their label now.
 //
 //nolint:nonamedreturns // two counts of one type: the names say which is which.
 func (s *session) residue(t *testing.T, r Result) (remaining, scanned int, err error) {
 	t.Helper()
 
-	var labelled dockertest.Listing
+	labelled := appendListing(dockertest.Listing{}, s.adoptedListing)
 
 	for _, id := range append([]string{r.CheckID}, s.inv.Adopt...) {
 		if id == "" {
 			continue
 		}
 
-		l := s.docker.Listing(t, labelCheck(id))
-		labelled.Containers = append(labelled.Containers, l.Containers...)
-		labelled.Networks = append(labelled.Networks, l.Networks...)
-		labelled.Volumes = append(labelled.Volumes, l.Volumes...)
-		labelled.Images = append(labelled.Images, l.Images...)
+		labelled = appendListing(labelled, s.docker.Listing(t, labelCheck(id)))
 	}
 
 	remaining, scanned, err = auditlog.Remaining(s.recorder.Created(), labelled,

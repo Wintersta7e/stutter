@@ -31,6 +31,8 @@ const (
 	composeProject = "com.docker.compose.project"
 	composeService = "com.docker.compose.service"
 	checkIDBytes   = 16
+	// SharedDecoy is the sentinel file PlantFull writes into the project's bind directory.
+	SharedDecoy = "decoy-sentinel.txt"
 	// exitAtOnce is a decoy container's command: it has nothing to run.
 	exitAtOnce = "true"
 )
@@ -202,7 +204,7 @@ func (d *Decoys) plantStack(t *testing.T, project string) {
 func (d *Decoys) plantShared(t *testing.T, projectDir string) {
 	t.Helper()
 
-	d.sharedFile = filepath.Join(projectDir, "shared", "decoy-sentinel.txt")
+	d.sharedFile = filepath.Join(projectDir, "shared", SharedDecoy)
 	d.sharedContent = "decoy " + randomHex(checkIDBytes) + "\n"
 
 	if err := os.WriteFile(d.sharedFile, []byte(d.sharedContent), fileMode); err != nil {
