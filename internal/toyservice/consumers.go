@@ -58,12 +58,28 @@ func (c Consumer) Config(k Knobs) jetstream.ConsumerConfig {
 		maxDeliver = defaultMaxDeliver
 	}
 
-	return jetstream.ConsumerConfig{
+	ack, changed := k.Ack[c.Name]
+	if !changed {
+		ack = jetstream.AckExplicitPolicy
+	}
+
+	// Redelivery settings mean nothing to a consumer that takes no acknowledgement.
+	if ack == jetstream.AckNonePolicy {
+		backOff, maxDeliver = nil, 0
+	}
+
+	config := jetstream.ConsumerConfig{
 		Durable:       c.Name,
 		FilterSubject: c.Subject,
-		AckPolicy:     jetstream.AckExplicitPolicy,
+		AckPolicy:     ack,
 		BackOff:       backOff,
 		MaxDeliver:    maxDeliver,
 		MaxAckPending: defaultMaxAckPending,
 	}
+
+	if k.NameOnly == c.Name {
+		config.Durable, config.Name = "", c.Name
+	}
+
+	return config
 }

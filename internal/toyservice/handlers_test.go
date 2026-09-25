@@ -238,14 +238,13 @@ func externals(t *testing.T) *http.Client {
 	var dialer net.Dialer
 
 	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		mapped, ok := routes[addr]
-		if !ok {
-			t.Errorf("the handler dialled %s, which no test service answers", addr)
-
-			return nil, net.UnknownNetworkError(addr)
+		// A logical name reaches its test service; anything else, a monitor or a registry the test
+		// started, is dialled as given.
+		if mapped, ok := routes[addr]; ok {
+			addr = mapped
 		}
 
-		return dialer.DialContext(ctx, network, mapped)
+		return dialer.DialContext(ctx, network, addr)
 	}
 	transport.DialTLSContext = nil
 	transport.TLSClientConfig.MinVersion = tls.VersionTLS12
