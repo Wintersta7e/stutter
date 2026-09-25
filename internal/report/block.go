@@ -83,15 +83,16 @@ func (r Report) notJudgedLines() []string {
 }
 
 // coverageLines are one line per fault the check considered, in the order it tried them: a legal
-// fault's pairs as attempted, unexpressed and cut by the budget, or the clause refusing it. Gate mode
-// tries no fault, so it renders none.
+// fault's pairs as attempted, unexpressed and cut by the budget, or the clause refusing it. When no
+// fault was attempted a closing line says why: none was legal, or none of the legal ones could be
+// expressed. Gate mode tries no fault, so it renders none.
 func (r Report) coverageLines() []string {
 	if r.GatesOnly || len(r.Coverage) == 0 {
 		return nil
 	}
 
 	lines := []string{""}
-	legal := 0
+	legal, attempted := 0, 0
 
 	for _, line := range r.Coverage {
 		text := illegalCoverage(describeFault(line.Fault), oneLine(line.Clause))
@@ -100,11 +101,17 @@ func (r Report) coverageLines() []string {
 			text = legalCoverage(describeFault(line.Fault), line)
 		}
 
+		attempted += line.Attempted
+
 		lines = append(lines, detailIndent+coverageLabel+text)
 	}
 
-	if legal == 0 {
+	switch {
+	case legal == 0:
 		lines = append(lines, detailIndent+coverageLabel+noLegalFault)
+	case attempted == 0:
+		lines = append(lines, detailIndent+coverageLabel+noFaultExpressed)
+	default:
 	}
 
 	return lines

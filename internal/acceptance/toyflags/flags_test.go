@@ -114,6 +114,12 @@ func TestAConsumerLicensingNoFaultIsHeld(t *testing.T) {
 		}
 	}
 
+	// Each held consumer's coverage closes with why nothing was injected: its legal fault could not be
+	// expressed on this path.
+	if n := strings.Count(r.Stdout, "could not be expressed on this path"); n != len(checkedConsumers()) {
+		t.Errorf("%d consumers close with the unexpressed line, want %d:\n%s", n, len(checkedConsumers()), r.Stdout)
+	}
+
 	if id.Buckets[report.BucketPass] != 0 {
 		t.Errorf("%d consumers passed with no fault legal", id.Buckets[report.BucketPass])
 	}
