@@ -262,18 +262,38 @@ func load(dir string) (int, bool, error) {
 	return value, true, nil
 }
 
-// Seed sets the counter of the server at addr to value.
+// seedPatience bounds how long Seed keeps trying a server that does not answer yet. A seed job runs as
+// soon as compose has started the server, which may listen only later; the bound stays far below a
+// job's (waits.Job), so a server that never listens still fails the job.
+const seedPatience = 30 * time.Second
+
+// seedRetry is the pause between two attempts to reach a server still starting.
+const seedRetry = 100 * time.Millisecond
+
+// Seed sets the counter of the server at addr to value, trying again for up to seedPatience while the
+// server does not answer. SEED only sets the counter, so an attempt the server may have heard is safe to
+// repeat.
 func Seed(ctx context.Context, addr string, value int) error {
-	reply, err := exchange(ctx, addr, "SEED "+strconv.Itoa(value), keepOpen)
-	if err != nil {
-		return err
-	}
+	ctx, cancel := context.WithTimeout(ctx, seedPatience)
+	defer cancel()
 
-	if reply != "OK" {
-		return fmt.Errorf("%w to SEED: %q", errReply, reply)
-	}
+	for {
+		reply, err := exchange(ctx, addr, "SEED "+strconv.Itoa(value), keepOpen)
 
-	return nil
+		switch {
+		case err == nil && reply != "OK":
+			return fmt.Errorf("%w to SEED: %q", errReply, reply)
+		case err == nil:
+			return nil
+		default:
+		}
+
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(seedRetry):
+		}
+	}
 }
 
 // Get reads the counter of the server at addr.

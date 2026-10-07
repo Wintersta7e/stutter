@@ -76,6 +76,61 @@ func TestLineCountsAndPersists(t *testing.T) {
 	}
 }
 
+// A seed job runs as soon as compose has started the server, which may listen only later: Seed waits for
+// it instead of failing on the first refused dial.
+func TestSeedWaitsForAServerStillStarting(t *testing.T) {
+	t.Parallel()
+
+	var config net.ListenConfig
+
+	reserved, err := config.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+
+	addr := reserved.Addr().String()
+	if closeErr := reserved.Close(); closeErr != nil {
+		t.Fatalf("close the reserved listener: %v", closeErr)
+	}
+
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	finished := make(chan struct{})
+
+	go func() {
+		defer close(finished)
+
+		ln, listenErr := line.Listen(ctx, addr, line.Options{ListenDelay: 300 * time.Millisecond})
+		if listenErr != nil {
+			t.Errorf("Listen() error = %v", listenErr)
+
+			return
+		}
+
+		if serveErr := line.Serve(ctx, ln, dir, line.Options{}); serveErr != nil {
+			t.Errorf("Serve() error = %v", serveErr)
+		}
+	}()
+
+	t.Cleanup(func() {
+		cancel()
+		<-finished
+	})
+
+	if seedErr := line.Seed(t.Context(), addr, 41); seedErr != nil {
+		t.Fatalf("Seed() of a server that listens late: %v", seedErr)
+	}
+
+	got, err := line.Get(t.Context(), addr)
+	if err != nil {
+		t.Fatalf("Get() error = %v", err)
+	}
+
+	if got != 41 {
+		t.Errorf("Get() after a late SEED 41 = %d, want 41", got)
+	}
+}
+
 func TestLineWritesAtomically(t *testing.T) {
 	t.Parallel()
 
