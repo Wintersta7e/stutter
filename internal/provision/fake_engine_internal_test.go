@@ -64,6 +64,8 @@ type fakeEngine struct {
 	afterCreate func(typ ResourceType, obj *fakeObject)
 	// hang names verbs whose calls block until their context ends, as a hung engine does.
 	hang map[string]bool
+	// gate holds every call of a verb until its channel is closed, as a slow engine does.
+	gate map[string]chan struct{}
 	// unreadable names templates whose inspect exits 1 on an object the engine holds, as a template
 	// naming a key the object's JSON lacks does.
 	unreadable map[string]bool
@@ -184,8 +186,12 @@ func (f *fakeEngine) call(ctx context.Context, req request) (result, error) {
 	f.calls = append(f.calls, fakeCall{
 		verb: spec.name, argv: argv, lastLedger: f.lastLedgerLine(), stdin: string(stdin), env: req.extraEnv,
 	})
-	hung := f.hang[spec.name]
+	hung, gate := f.hang[spec.name], f.gate[spec.name]
 	f.mu.Unlock()
+
+	if gate != nil {
+		<-gate
+	}
 
 	if hung {
 		<-ctx.Done()
