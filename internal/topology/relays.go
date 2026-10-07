@@ -275,10 +275,15 @@ func (e *RelayError) Error() string {
 // Live checks every relay is still running, never restarted, and that the service network holds the
 // relays and nothing else — before a start places its target, and after it is gone.
 func (t *Topology) Live(ctx context.Context) error {
+	containers := make([]*provision.Container, 0, len(t.relays))
+	for _, running := range t.relays {
+		containers = append(containers, running.container)
+	}
+
 	var err error
 
-	for _, running := range t.relays {
-		err = errors.Join(err, t.alive(ctx, running))
+	for i, read := range t.cfg.Engine.Statuses(ctx, containers) {
+		err = errors.Join(err, t.alive(ctx, t.relays[i], read))
 	}
 
 	if err != nil {
@@ -288,13 +293,13 @@ func (t *Topology) Live(ctx context.Context) error {
 	return t.checkMembers(ctx, t.relayIDs())
 }
 
-// alive reads one relay's state, and names it when it has stopped or restarted.
-func (t *Topology) alive(ctx context.Context, running *relayContainer) error {
-	state, err := t.cfg.Engine.Status(ctx, running.container)
-	if err != nil {
-		return fmt.Errorf("read relay %s: %w", running.name, err)
+// alive names one relay, from the state read of it, when it has stopped or restarted.
+func (t *Topology) alive(ctx context.Context, running *relayContainer, read provision.StatusRead) error {
+	if read.Err != nil {
+		return fmt.Errorf("read relay %s: %w", running.name, read.Err)
 	}
 
+	state := read.State
 	if state.Running && state.RestartCount == 0 {
 		return nil
 	}
