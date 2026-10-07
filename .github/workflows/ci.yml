@@ -284,7 +284,7 @@ jobs:
         run: |
           ./stutter version
           ./stutter help > /dev/null
-      - name: a missing database is a setup error, not a verdict
+      - name: a check that names nothing to check is a setup error, not a verdict
         run: |
           set +e
           ./stutter check > /dev/null 2>&1
