@@ -604,7 +604,7 @@ func TestTheOrdersHoldOnTheProductionPath(t *testing.T) {
 	}
 
 	if r.ExitCode != report.ExitFail || len(order) < 2 {
-		t.Errorf("exit %d over %d restores", r.ExitCode, len(order))
+		t.Errorf("exit %d over %d restores\nstdout:\n%s\nstderr:\n%s", r.ExitCode, len(order), r.Stdout, r.Stderr)
 	}
 }
 
