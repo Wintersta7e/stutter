@@ -102,14 +102,30 @@ func relayedService(set *harness.ListenerSet, token relay.Token) *fakeService {
 	}
 }
 
+// relayedStartup bounds a relayed service creating its consumer at the product's own limit: only a
+// service that never creates one reaches it, so however loaded the host, a green run never waits on it.
+const relayedStartup = harness.DefaultStartup
+
 // relayedConfig is a start's configuration on the set: every endpoint is the set's.
 func relayedConfig(store *corpus.Corpus, checkpoint *corpus.Checkpoint, set *harness.ListenerSet,
 	service *fakeService,
 ) harness.Config {
 	cfg := startConfig(store, checkpoint, service)
 	cfg.Listeners = set
+	cfg.Startup = relayedStartup
 
 	return cfg
+}
+
+// relayedContext bounds a relayed start past its startup limit, so a service that never creates its
+// consumer is ended by the limit, with what it found, and not by the test's deadline.
+func relayedContext(t *testing.T) context.Context {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), relayedStartup+startDeadline)
+	t.Cleanup(cancel)
+
+	return ctx
 }
 
 // assertDetached checks nothing foreign reached the set, then that a valid connection after the start
@@ -151,7 +167,7 @@ func TestAProbeStartAttachesThroughTheListenerSet(t *testing.T) {
 
 	cfg := relayedConfig(store, checkpoint, set, relayedService(set, token))
 
-	probed, err := harness.ProbeStart(startContext(t), cfg)
+	probed, err := harness.ProbeStart(relayedContext(t), cfg)
 	if err != nil {
 		t.Fatalf("ProbeStart() error = %v", err)
 	}
@@ -176,7 +192,7 @@ func TestDiscoveryAttachesThroughTheListenerSet(t *testing.T) {
 
 	cfg := relayedConfig(store, checkpoint, set, relayedService(set, token))
 
-	found, err := harness.Discover(startContext(t), cfg)
+	found, err := harness.Discover(relayedContext(t), cfg)
 	if err != nil {
 		t.Fatalf("Discover() error = %v", err)
 	}

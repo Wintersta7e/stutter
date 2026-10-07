@@ -47,6 +47,9 @@ type Engine struct {
 	exited map[int]chan struct{}
 	// held maps a one-name container kept stopped under Keep to its seq, until its successor.
 	held map[string]int
+	// retiring maps a one-name container being removed after its retire to the removal's outcome, which
+	// its successor's create and the teardown wait for.
+	retiring map[string]chan error
 	// hostPorts holds, per created container's seq, the host ports reserved for it until its removal.
 	hostPorts map[int][]uint16
 	// closing is closed when the check closes, ending every wait.
@@ -113,7 +116,8 @@ func openWith(ctx context.Context, opts Options, deps openDeps) (*Engine, error)
 	e := &Engine{
 		run: run, host: deps.host, identity: identity, id: id, keep: opts.Keep,
 		private: filepath.Join(temp, "stutter-"+id), interfaces: localAddrs,
-		exited: map[int]chan struct{}{}, held: map[string]int{}, closing: make(chan struct{}),
+		exited: map[int]chan struct{}{}, held: map[string]int{}, retiring: map[string]chan error{},
+		closing:   make(chan struct{}),
 		wslDistro: lookupEnv(deps.env, "WSL_DISTRO_NAME"),
 	}
 

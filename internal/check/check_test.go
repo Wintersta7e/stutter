@@ -88,6 +88,16 @@ func (s *session) Reset(context.Context) error {
 	return nil
 }
 
+// Expresses refuses what Run refuses, as the sandbox does: a check that skips asking still finds out,
+// one reset later.
+func (s *session) Expresses(mutation replay.Mutation) error {
+	if s.refuses[mutation.Fault()] {
+		return fmt.Errorf("%w: this session cannot express %s", replay.ErrUnsupported, mutation.Fault())
+	}
+
+	return nil
+}
+
 func (s *session) Run(
 	_ context.Context,
 	name string,
@@ -667,10 +677,10 @@ func TestAnInexpressibleFaultIsSkippedNotFatal(t *testing.T) {
 	}
 }
 
-// TestAnInexpressibleFaultCostsOneReset: a session refuses a fault it cannot express for every message
-// alike, and each attempt costs a reset before it is refused. Paying that once per message multiplies a
-// check's setup cost by its corpus size for nothing; once per consumer is enough to learn it.
-func TestAnInexpressibleFaultCostsOneReset(t *testing.T) {
+// TestAnInexpressibleFaultCostsNoReset: a session refuses a fault it cannot express for every message
+// alike, and a reset before the refusal restores every dependency for a run that never happens —
+// measured at about three seconds a time against a provisioned service. The check asks first.
+func TestAnInexpressibleFaultCostsNoReset(t *testing.T) {
 	t.Parallel()
 
 	scripted := newSession()
@@ -699,8 +709,8 @@ func TestAnInexpressibleFaultCostsOneReset(t *testing.T) {
 
 	t.Logf("resets %d, injected %d, messages %d", scripted.resets, injected, len(scripted.messages))
 
-	if want := 2 + injected + 2; scripted.resets != want {
-		t.Errorf("resets = %d, want %d: two clean runs, %d injected, one refusal each for delay and reorder",
+	if want := 2 + injected; scripted.resets != want {
+		t.Errorf("resets = %d, want %d: two clean runs and %d injected, none for delay or reorder",
 			scripted.resets, want, injected)
 	}
 }

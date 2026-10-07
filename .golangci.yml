@@ -95,17 +95,21 @@ linters:
               desc: Deprecated since Go 1.16; use io and os.
         # The Docker test helpers spawn the docker CLI themselves. The product reaches Docker only
         # through its own runner, so nothing but a test may import them, nor the script writer tests
-        # run in place of programs.
+        # run in place of programs. The acceptance helpers are test-only packages too: only acceptance
+        # tests import them, and they run the product binary under audit through those helpers.
         test-only:
           files:
             - $all
             - "!$test"
             - "!**/internal/dockertest/**"
+            - "!**/internal/acceptance/**"
           deny:
             - pkg: github.com/Wintersta7e/stutter/internal/dockertest
               desc: test-only; it reaches Docker outside the product's one runner.
             - pkg: github.com/Wintersta7e/stutter/internal/testexec
               desc: test-only; it writes scripts a test runs in place of a program.
+            - pkg: github.com/Wintersta7e/stutter/internal/acceptance
+              desc: test-only; it runs the product binary under audit, through the Docker test helpers.
         # The relay runs alone in a container holding nothing but the binary, and reaches the product's
         # proxies only over its own framing. It carries the standard library and the DNS codec, never
         # a package of the product, so nothing it relays can be observed or rewritten on the way.

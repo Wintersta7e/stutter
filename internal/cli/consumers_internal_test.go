@@ -63,6 +63,8 @@ type fakeSandbox struct {
 
 func (*fakeSandbox) Reset(context.Context) error { return nil }
 
+func (*fakeSandbox) Expresses(replay.Mutation) error { return nil }
+
 func (f *fakeSandbox) Run(ctx context.Context, _ string, _ replay.Mutation, retain []uint64) (replay.Result, error) {
 	if err := ctx.Err(); err != nil {
 		return replay.Result{}, err

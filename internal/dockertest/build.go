@@ -67,8 +67,16 @@ func (e Engine) Binary(tb testing.TB, pkg string) string {
 	return processBuilder.binary(tb, pkg, e.Arch())
 }
 
-// binary builds pkg once, or fails r with the first build's error.
-func (b *builder) binary(r reporter, pkg, arch string) string {
+// CoveredBinary is Binary built by the same recipe with coverage instrumentation (COVER=1), for the
+// compose-path coverage audit alone; it is built once per test process, apart from Binary's.
+func (e Engine) CoveredBinary(tb testing.TB, pkg string) string {
+	tb.Helper()
+
+	return processBuilder.binary(tb, pkg, e.Arch(), "COVER=1")
+}
+
+// binary builds pkg once per set of extra make arguments, or fails r with the first build's error.
+func (b *builder) binary(r reporter, pkg, arch string, extra ...string) string {
 	r.Helper()
 
 	if !b.installed() {
@@ -76,12 +84,14 @@ func (b *builder) binary(r reporter, pkg, arch string) string {
 			"binaries when the tests end", pkg)
 	}
 
+	key := strings.Join(append([]string{pkg}, extra...), " ")
+
 	b.mu.Lock()
-	result, ok := b.results[pkg]
+	result, ok := b.results[key]
 
 	if !ok {
 		result = &built{}
-		b.results[pkg] = result
+		b.results[key] = result
 	}
 
 	index := len(b.results)
@@ -89,7 +99,7 @@ func (b *builder) binary(r reporter, pkg, arch string) string {
 
 	result.once.Do(func() {
 		// Detached from the first caller: a test that ends early must not fail every later one.
-		result.path, result.err = b.build(context.WithoutCancel(r.Context()), pkg, arch, index)
+		result.path, result.err = b.build(context.WithoutCancel(r.Context()), pkg, arch, index, extra)
 	})
 
 	if result.err != nil {
@@ -100,7 +110,7 @@ func (b *builder) binary(r reporter, pkg, arch string) string {
 }
 
 // build runs the Makefile's build recipe for pkg into its own directory.
-func (b *builder) build(ctx context.Context, pkg, arch string, index int) (string, error) {
+func (b *builder) build(ctx context.Context, pkg, arch string, index int, extra []string) (string, error) {
 	start, err := os.Getwd()
 	if err != nil {
 		return "", fmt.Errorf("reading the working directory: %w", err)
@@ -118,7 +128,9 @@ func (b *builder) build(ctx context.Context, pkg, arch string, index int) (strin
 
 	out := filepath.Join(dir, strconv.Itoa(index), path.Base(pkg))
 
-	output, err := b.run(ctx, root, childEnv(os.Environ(), arch), "build", "BIN="+out, "PKG="+pkg)
+	args := append([]string{"build", "BIN=" + out, "PKG=" + pkg}, extra...)
+
+	output, err := b.run(ctx, root, childEnv(os.Environ(), arch), args...)
 	if err != nil {
 		return "", fmt.Errorf("make build PKG=%s: %w\n%s", pkg, err, output)
 	}

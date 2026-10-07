@@ -24,20 +24,17 @@ const (
 )
 
 // inFlight waits until the helper has a docker call running, and returns the process groups of its
-// descendants.
+// descendants' docker calls.
 func inFlight(t *testing.T, pid int) []int {
 	t.Helper()
 
+	own, err := syscall.Getpgid(pid)
+	if err != nil {
+		t.Fatalf("the helper's process group: %v", err)
+	}
+
 	for deadline := time.Now().Add(childLimit); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
-		var groups []int
-
-		for _, p := range descendants(pid) {
-			if !slices.Contains(groups, p.pgid) {
-				groups = append(groups, p.pgid)
-			}
-		}
-
-		if len(groups) > 0 {
+		if groups := callGroups(descendants(pid), own); len(groups) > 0 {
 			return groups
 		}
 	}
@@ -45,6 +42,45 @@ func inFlight(t *testing.T, pid int) []int {
 	t.Fatal("the helper never had a docker call in flight")
 
 	return nil
+}
+
+// callGroups lists the process groups of descendants other than the helper's own group. A child
+// forked but not yet past its setpgid still carries the helper's group, which is the test binary's
+// and every process beside it: it names no docker call.
+func callGroups(descendants []proc, helperGroup int) []int {
+	var groups []int
+
+	for _, p := range descendants {
+		if p.pgid != helperGroup && !slices.Contains(groups, p.pgid) {
+			groups = append(groups, p.pgid)
+		}
+	}
+
+	return groups
+}
+
+// A child the helper forked is not counted as a docker call while it is still in the helper's group:
+// otherwise every process beside the test would be expected to die with the helper.
+func TestTheHelpersOwnGroupIsNoDockerCall(t *testing.T) {
+	t.Parallel()
+
+	const helperGroup = 100
+
+	forked := proc{comm: "enginetest.test", pid: 201, ppid: 200, pgid: helperGroup}
+	descendants := []proc{
+		forked,
+		{comm: "docker", pid: 202, ppid: 200, pgid: 202},
+		{comm: "docker-compose", pid: 203, ppid: 202, pgid: 202},
+		{comm: "sh", pid: 204, ppid: 200, pgid: 204},
+	}
+
+	if got, want := callGroups(descendants, helperGroup), []int{202, 204}; !slices.Equal(got, want) {
+		t.Errorf("groups = %v, want %v", got, want)
+	}
+
+	if got := callGroups([]proc{forked}, helperGroup); len(got) != 0 {
+		t.Errorf("a helper whose only child is still in its group has call groups %v, want none", got)
+	}
 }
 
 // grouped lists the live processes in any of groups.

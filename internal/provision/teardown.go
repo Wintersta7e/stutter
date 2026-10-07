@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -90,6 +91,8 @@ func (e *Engine) Close(ctx context.Context, r Retention) Teardown {
 		bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), bound)
 		defer cancel()
 
+		e.settleRetiring(bounded)
+
 		if e.keep {
 			e.down = e.keepAll(bounded)
 		} else {
@@ -98,6 +101,26 @@ func (e *Engine) Close(ctx context.Context, r Retention) Teardown {
 	})
 
 	return e.down
+}
+
+// settleRetiring waits, within ctx, for every background removal of a retired container still running,
+// which would otherwise race the teardown's own. Its outcome is not the teardown's: a removal that failed
+// left its container recorded, and the teardown removes it again.
+func (e *Engine) settleRetiring(ctx context.Context) {
+	e.mu.Lock()
+	running := maps.Clone(e.retiring)
+	e.mu.Unlock()
+
+	for name, done := range running {
+		select {
+		case <-done:
+			e.mu.Lock()
+			delete(e.retiring, name)
+			e.mu.Unlock()
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 // keepAll stops every container and keeps everything, naming what holds a secret.

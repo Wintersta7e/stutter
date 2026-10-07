@@ -261,3 +261,23 @@ func TestNocontainersCountsWhatItScanned(t *testing.T) {
 		t.Fatalf("no files: exit %d, want %d", got.code, exitFail)
 	}
 }
+
+func TestCountRequiresAnAuditedInvocationUnlessTheSetLeavesThemOut(t *testing.T) {
+	t.Parallel()
+
+	const passStream = `{"Action":"pass","Package":"example.test/m","Test":"TestA"}` + "\n"
+
+	got := runWith([]string{subCount}, passStream, nil)
+	if got.code != exitFail || !strings.Contains(got.stdout, "audited invocations=0 required=yes") {
+		t.Errorf("no audited invocation, required: exit %d, stdout %q", got.code, got.stdout)
+	}
+
+	got = runWith([]string{subCount, "-audited=excluded"}, passStream, nil)
+	if got.code != exitPass || !strings.Contains(got.stdout, "audited invocations=0 required=no") {
+		t.Errorf("no audited invocation, excluded: exit %d, stdout %q", got.code, got.stdout)
+	}
+
+	if got = runWith([]string{subCount, "-audited=maybe"}, passStream, nil); got.code != exitUsage {
+		t.Errorf("-audited=maybe: exit %d, want a usage error", got.code)
+	}
+}

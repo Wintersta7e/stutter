@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/Wintersta7e/stutter/internal/provision/rules"
@@ -475,10 +476,14 @@ func (e *Engine) listLabelled(ctx context.Context, selector string) ([]Listed, e
 	return out, errors.Join(errs...)
 }
 
-// decodeListing reads one listing's lines. An image carries no label in its listing, so each image
-// is inspected for its check and kind.
+// decodeListing reads one listing's lines. An image carries no label in its listing, so the images
+// are inspected for their check and kind.
 func (e *Engine) decodeListing(ctx context.Context, typ ResourceType, out []byte) ([]Listed, error) {
-	var items []Listed
+	var (
+		items     []Listed
+		tags      []string
+		decodeErr error
+	)
 
 	for line := range strings.Lines(string(out)) {
 		if strings.TrimSpace(line) == "" {
@@ -486,8 +491,8 @@ func (e *Engine) decodeListing(ctx context.Context, typ ResourceType, out []byte
 		}
 
 		var report listedReport
-		if err := decodeJSON([]byte(line), &report); err != nil {
-			return items, err
+		if decodeErr = decodeJSON([]byte(line), &report); decodeErr != nil {
+			break
 		}
 
 		item := Listed{Type: typ, ID: report.ID, Name: report.Name, Check: report.Check, Kind: rules.Kind(report.Kind)}
@@ -496,14 +501,46 @@ func (e *Engine) decodeListing(ctx context.Context, typ ResourceType, out []byte
 			item.Type = ResourceAnonymousVolume
 		}
 
-		// One line per tag: each reference is listed, and removed, on its own.
-		if typ == ResourceImage {
-			if err := e.imageLabels(ctx, &item, report.Tag); err != nil {
-				return items, err
+		items, tags = append(items, item), append(tags, report.Tag)
+	}
+
+	if typ != ResourceImage {
+		return items, decodeErr
+	}
+
+	labelled, err := e.labelImages(ctx, items, tags)
+
+	return labelled, errors.Join(err, decodeErr)
+}
+
+// labelImages fills each listed image's name, check and kind — one line per tag, so each reference
+// is listed, and removed, on its own — with one inspect when it answers for every image, otherwise
+// one inspect each.
+func (e *Engine) labelImages(ctx context.Context, items []Listed, tags []string) ([]Listed, error) {
+	ids := make([]string, 0, len(items))
+	for _, item := range items {
+		ids = append(ids, item.ID)
+	}
+
+	slices.Sort(ids)
+
+	if lines, ok := e.readMany(ctx, verbImageInspect, imageIDTemplate, slices.Compact(ids)); ok {
+		for i := range items {
+			var report identified
+			if err := decodeJSON(lines[items[i].ID], &report); err != nil {
+				return items[:i], err
 			}
+
+			labelImage(&items[i], tags[i], report)
 		}
 
-		items = append(items, item)
+		return items, nil
+	}
+
+	for i := range items {
+		if err := e.imageLabels(ctx, &items[i], tags[i]); err != nil {
+			return items[:i], err
+		}
 	}
 
 	return items, nil
@@ -519,10 +556,15 @@ func (e *Engine) imageLabels(ctx context.Context, item *Listed, tag string) erro
 		return err
 	}
 
-	item.Name = item.Name + ":" + tag
-	item.Check, item.Kind = report.Labels[rules.LabelCheck], rules.Kind(report.Labels[rules.LabelKind])
+	labelImage(item, tag, report)
 
 	return nil
+}
+
+// labelImage names a listed image by its tag and takes its check and kind from its inspect.
+func labelImage(item *Listed, tag string, report identified) {
+	item.Name = item.Name + ":" + tag
+	item.Check, item.Kind = report.Labels[rules.LabelCheck], rules.Kind(report.Labels[rules.LabelKind])
 }
 
 // isAnonymousName reports the engine's name for an anonymous volume: 64 lowercase hex digits.

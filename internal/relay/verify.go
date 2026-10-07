@@ -13,8 +13,13 @@ import (
 	"time"
 )
 
-// refusedRetry is how long the verifier waits to dial again after a refusal.
+// refusedRetry is how long the verifier and a serving relay wait to dial again after a refusal.
 const refusedRetry = 100 * time.Millisecond
+
+// refusedPatience bounds a serving relay dialling a host that refuses it, the delay the verifier's own
+// dial waits out within waits.VerifierDial. Measured for the seed bus's listener: 0.06 to 0.84 s. A host
+// still refusing after it is a failed dial: the relay resets its client and ends.
+const refusedPatience = 3 * time.Second
 
 var (
 	// errResolve means the host's name did not resolve to exactly one IPv4 address.
@@ -121,9 +126,10 @@ func probe(ctx context.Context, address netip.AddrPort, token Token) error {
 }
 
 // dialRefused dials address, and dials again while it is refused, until ctx ends. The host opens its
-// verification listener just before the verifier starts, and a listener that new is refused for a
-// while through the engine's host alias: measured on Docker Desktop, 0.73 to 0.82 s until WSL's
-// localhost forwarding notices it. Any other failure, or the deadline, ends the dial.
+// verification listener just before the verifier starts, and its seed bus listener just before that
+// relay starts; a listener that new is refused for a while through the engine's host alias: measured
+// on Docker Desktop, 0.73 to 0.82 s until WSL's localhost forwarding notices it. Any other failure, or
+// the deadline, ends the dial.
 func dialRefused(ctx context.Context, address netip.AddrPort) (net.Conn, error) {
 	var dialer net.Dialer
 

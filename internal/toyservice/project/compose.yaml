@@ -1,0 +1,73 @@
+# The toy compose project: a service with six consumers, a Postgres database seeded by a migrate
+# job, a line-protocol dependency seeded by a job, and a NATS bus Stutter stands in for.
+#
+# The line dependency runs an image a test imports under TOY_LINE_IMAGE: a service with a build of
+# its own would be classified as another consumer of the bus, never started.
+services:
+  app:
+    build:
+      context: .
+      dockerfile: service.Dockerfile
+    command: ["serve"]
+    environment:
+      NATS_URL: nats://bus:4222
+      MONITOR_URL: http://bus:8222/varz
+      DATABASE_URL: postgres://toy:${TOY_DB_PASSWORD:-toy}@db:5432/toy?sslmode=disable
+      LINE_ADDR: line:7000
+      RATES_URL: https://rates.example.test
+      STOCK_URL: http://stock.example.test
+      REGISTRY_URL: http://registry.example.test
+      STREAM: ORDERS
+      SHARED_DIR: /shared
+      TOY_SENTINEL: ${TOY_SENTINEL:-none}
+    volumes:
+      - ./shared:/shared
+    depends_on:
+      bus:
+        condition: service_started
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      line-seed:
+        condition: service_completed_successfully
+
+  bus:
+    image: nats:2.14-alpine
+    command: ["-js", "-m", "8222"]
+
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: toy
+      POSTGRES_DB: toy
+      POSTGRES_PASSWORD: ${TOY_DB_PASSWORD:-toy}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "toy", "-d", "toy"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    build:
+      context: .
+      dockerfile: service.Dockerfile
+    command: ["migrate"]
+    environment:
+      DATABASE_URL: postgres://toy:${TOY_DB_PASSWORD:-toy}@db:5432/toy?sslmode=disable
+    depends_on:
+      db:
+        condition: service_healthy
+
+  line:
+    image: ${TOY_LINE_IMAGE:-toy.invalid/line:local}
+    command: ["line"]
+
+  line-seed:
+    image: ${TOY_LINE_IMAGE:-toy.invalid/line:local}
+    command: ["line-seed", "41"]
+    environment:
+      LINE_ADDR: line:7000
+    depends_on:
+      line:
+        condition: service_started

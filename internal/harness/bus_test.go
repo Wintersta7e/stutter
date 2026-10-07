@@ -77,6 +77,10 @@ func (r *results) Reset(ctx context.Context) error {
 	return r.inner.Reset(ctx)
 }
 
+func (r *results) Expresses(mutation replay.Mutation) error {
+	return r.inner.Expresses(mutation)
+}
+
 func (r *results) Run(
 	ctx context.Context,
 	name string,

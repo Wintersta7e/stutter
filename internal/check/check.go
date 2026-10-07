@@ -50,6 +50,9 @@ type Session interface {
 	// Run replays the corpus under one mutation. A non-empty retain limits the run to those stream
 	// sequences; everything else is acknowledged without reaching the handler.
 	Run(ctx context.Context, name string, mutation replay.Mutation, retain []uint64) (replay.Result, error)
+	// Expresses refuses, with replay.ErrUnsupported, a mutation Run could not inject — asked before
+	// the reset, which a refusal from inside Run would have spent for nothing.
+	Expresses(mutation replay.Mutation) error
 }
 
 // Invariant is a user's standing answer to a divergence Stutter cannot rule on by itself.
@@ -335,9 +338,8 @@ func (c *check) hunt(ctx context.Context, reference replay.Result) ([]report.Div
 
 // huntFault injects one fault against every message, and reports whether the run budget ran out.
 //
-// A fault the session cannot express is refused alike for every message, and each attempt costs a
-// reset before the refusal: after the first, the fault is skipped for the rest of the consumer's
-// messages and counted as unexpressed, so it is paid for once and never once per message.
+// A fault the session cannot express is refused alike for every message, before any reset: after the
+// first refusal the fault is skipped for the rest of the consumer's messages and counted as unexpressed.
 func (c *check) huntFault(
 	ctx context.Context,
 	reference replay.Result,
@@ -601,13 +603,18 @@ func (c *check) shrink(ctx context.Context, mutation replay.Mutation) (string, e
 }
 
 // pass resets the session and replays once. Every pass gets a distinct consumer name: reusing one
-// resumes from the previous run's position instead of replaying from the start.
+// resumes from the previous run's position instead of replaying from the start. A mutation the
+// session cannot express is refused before the reset, which would otherwise be spent for nothing.
 func (c *check) pass(
 	ctx context.Context,
 	label string,
 	mutation replay.Mutation,
 	retain []uint64,
 ) (replay.Result, error) {
+	if err := c.session.Expresses(mutation); err != nil {
+		return replay.Result{}, fmt.Errorf("express %s: %w", label, err)
+	}
+
 	if err := c.session.Reset(ctx); err != nil {
 		return replay.Result{}, fmt.Errorf("reset before %s: %w", label, err)
 	}

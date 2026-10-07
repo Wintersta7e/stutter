@@ -101,6 +101,11 @@ func illegalCoverage(fault, clause string) string {
 // noLegalFault closes the coverage of a consumer whose configuration licenses no fault.
 const noLegalFault = "0 legal faults: nothing was injected against this consumer, so this is not a pass"
 
+// noFaultExpressed closes the coverage of a consumer some fault was legal against when none could be
+// expressed on this path.
+const noFaultExpressed = "0 faults attempted: the legal ones could not be expressed on this path, so nothing " +
+	"was injected against this consumer and this is not a pass"
+
 // Header row labels. Every row of a compose report's header opens with its label, so a reader and a
 // test alike can find and count the rows.
 const (

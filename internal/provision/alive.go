@@ -17,15 +17,22 @@ func (d *Dependencies) Alive(ctx context.Context) error {
 	}
 
 	eng := d.cfg.Engine
+	names := slices.Sorted(maps.Keys(d.started))
+	restores := make([]*Container, 0, len(names))
 
-	for _, name := range slices.Sorted(maps.Keys(d.started)) {
-		dep := d.started[name]
-		if dep.restore == nil {
+	for _, name := range names {
+		if d.started[name].restore == nil {
 			return fmt.Errorf("%w: %s has no restore: Restore runs before every start", errOrder, name)
 		}
 
-		state, err := eng.Status(ctx, dep.restore)
-		if err != nil {
+		restores = append(restores, d.started[name].restore)
+	}
+
+	reads := eng.Statuses(ctx, restores)
+
+	for i, name := range names {
+		dep, state := d.started[name], reads[i].State
+		if err := reads[i].Err; err != nil {
 			return fmt.Errorf("%w: read the restore of %s: %w", ErrDependencyDead, name, err)
 		}
 

@@ -65,8 +65,22 @@ func makePrivate(path string, b *book, host hostFS) (int, error) {
 		}
 	}
 
+	config := filepath.Join(path, dockerConfigDir, clientConfig)
+	if err := os.WriteFile(config, []byte(clientConfigBody), fileMode); err != nil {
+		return seq, errors.Join(fmt.Errorf("%w: %s: %w", ErrPrivateDir, path, err), removeMade(path))
+	}
+
 	return seq, nil
 }
+
+// A client config that declares no auth at all makes the CLI look for a credential store on every
+// call: `pass` and docker-credential-secretservice, each searched for along the whole PATH. Measured
+// on a WSL host whose PATH carries the Windows one: 82 ms an inspect, 15 ms with an auth declared.
+// The entry names a reserved registry nothing pulls from, so no constructed call reads a credential.
+const (
+	clientConfig     = "config.json"
+	clientConfigBody = `{"auths":{"stutter.invalid":{}}}` + "\n"
+)
 
 // removeMade removes a directory Stutter made, never following a symlink: a symlink found in its
 // place is removed as a link.

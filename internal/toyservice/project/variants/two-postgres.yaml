@@ -1,0 +1,32 @@
+# A second Postgres database, seeded by its own migrate job, that the planted consumer also writes.
+services:
+  db2:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: toy
+      POSTGRES_DB: toy
+      POSTGRES_PASSWORD: ${TOY_DB_PASSWORD:-toy}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "toy", "-d", "toy"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  migrate2:
+    build:
+      context: .
+      dockerfile: service.Dockerfile
+    command: ["migrate"]
+    environment:
+      DATABASE_URL: postgres://toy:${TOY_DB_PASSWORD:-toy}@db2:5432/toy?sslmode=disable
+    depends_on:
+      db2:
+        condition: service_healthy
+
+  app:
+    environment:
+      DATABASE2_URL: postgres://toy:${TOY_DB_PASSWORD:-toy}@db2:5432/toy?sslmode=disable
+      TOY_SECOND_DB: "1"
+    depends_on:
+      migrate2:
+        condition: service_completed_successfully

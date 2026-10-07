@@ -100,6 +100,8 @@ type quirks struct {
 	echo bool
 	// echoWrites makes the service write to its dependency while handling its own note, too.
 	echoWrites bool
+	// echoAgain makes the service publish its own note again on handling it, so the echo never ends.
+	echoAgain bool
 	// tlsFirst makes the service also open a raw connection to the bus and start a TLS handshake on
 	// it, as a client configured for TLS does.
 	tlsFirst bool
@@ -610,7 +612,8 @@ func (p *pulling) handle(ctx context.Context, msg jetstream.Msg) {
 
 	switch {
 	case msg.Subject() == echoSubject:
-		if json.Unmarshal(msg.Data(), &note) != nil || (p.quirks.echoWrites && p.call("ECHO "+note.EchoOf) != nil) {
+		if json.Unmarshal(msg.Data(), &note) != nil || (p.quirks.echoWrites && p.call("ECHO "+note.EchoOf) != nil) ||
+			(p.quirks.echoAgain && p.connection.Publish(echoSubject, msg.Data()) != nil) {
 			settle = msg.Nak
 		}
 	case p.seenKey(msg):
@@ -1028,6 +1031,15 @@ func TestAFedBackDeliveryIsKeptOutOfTheComparison(t *testing.T) {
 			stops:     "stream sequence 2",
 		},
 		{
+			// Every echo is echoed again, so the bus never goes quiet: the run stops on the first echo's
+			// work instead of waiting for a silence that never comes.
+			name:      "echoed without end",
+			mutation:  func([]uint64) replay.Mutation { return replay.Clean{} },
+			orders:    []string{echoed},
+			behaviour: quirks{echo: true, echoWrites: true, echoAgain: true},
+			stops:     "stream sequence 2",
+		},
+		{
 			// Recorded message 2 is staged alone, at sequence 1, so the echo lands at sequence 2 — the
 			// recorded sequence the duplicate is aimed at. Its acknowledgement must still go through.
 			name:      "numbered like the faulted message",
@@ -1051,7 +1063,11 @@ func TestAFedBackDeliveryIsKeptOutOfTheComparison(t *testing.T) {
 				retain = append(retain, recorded[at])
 			}
 
-			result, err := built.Run(t.Context(), "fed-back", testCase.mutation(recorded), retain)
+			// Bounded, so a run that never ends fails here instead of at go test's timeout.
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+
+			result, err := built.Run(ctx, "fed-back", testCase.mutation(recorded), retain)
 
 			if testCase.stops != "" {
 				if err == nil || !strings.Contains(err.Error(), testCase.stops) {
@@ -1087,6 +1103,10 @@ type ledger struct {
 
 func (l *ledger) Reset(ctx context.Context) error {
 	return l.inner.Reset(ctx)
+}
+
+func (l *ledger) Expresses(mutation replay.Mutation) error {
+	return l.inner.Expresses(mutation)
 }
 
 func (l *ledger) Run(

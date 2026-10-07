@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/Wintersta7e/stutter/internal/replay"
+	"github.com/Wintersta7e/stutter/internal/toy/schema"
 )
 
 // Subjects the toy consumer handles.
@@ -37,7 +38,7 @@ const (
 )
 
 // StartingQty is the stock level every run begins from.
-const StartingQty = 14
+const StartingQty = schema.StartingQty
 
 // errNoGuard means a guarded message arrived at a consumer that has no guard wired in.
 var errNoGuard = errors.New("guarded subject received but no guard is configured")
@@ -102,12 +103,7 @@ func createSchema(ctx context.Context, conn *pgx.Conn) error {
 		return fmt.Errorf("take the schema lock: %w", err)
 	}
 
-	schema := []string{
-		`CREATE TABLE IF NOT EXISTS stock (sku TEXT PRIMARY KEY, qty INTEGER NOT NULL)`,
-		`CREATE TABLE IF NOT EXISTS audit (id TEXT PRIMARY KEY, order_id TEXT NOT NULL, at TIMESTAMPTZ NOT NULL)`,
-	}
-
-	for _, statement := range schema {
+	for _, statement := range schema.Statements() {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			return fmt.Errorf("setup statement %q: %w", statement, err)
 		}

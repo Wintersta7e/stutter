@@ -98,8 +98,31 @@ func (t *target) startSteps(kind rules.Kind, made *started) []step {
 			return t.engine.Start(ctx, made.container)
 		}},
 		{name: "check-target", run: func(ctx context.Context) error {
-			return t.topology.CheckTarget(ctx, made.container)
+			err := t.topology.CheckTarget(ctx, made.container)
+			if err == nil {
+				return nil
+			}
+
+			// Read only after the check failed: a target that exits between a read and the check
+			// would otherwise pass as running.
+			state, readErr := t.engine.Status(ctx, made.container)
+
+			return membership(err, state, readErr)
 		}},
+	}
+}
+
+// membership is a failed membership check's outcome. A target that exited by itself has left its
+// network, so its membership cannot hold: the exit is the start's outcome, read as any other exit. A
+// running target that fails the check stays a setup failure.
+func membership(checkErr error, state provision.State, readErr error) error {
+	switch {
+	case readErr != nil:
+		return errors.Join(checkErr, readErr)
+	case state.Running:
+		return checkErr
+	default:
+		return nil
 	}
 }
 

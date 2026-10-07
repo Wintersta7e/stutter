@@ -277,8 +277,10 @@ func (e *Engine) Status(ctx context.Context, c *Container) (State, error) {
 		return State{}, err
 	}
 
-	return State{
-		ExitCode: report.ExitCode, RestartCount: report.RestartCount, Running: report.Running,
-		OOMKilled: report.OOMKilled,
-	}, nil
+	return report.state(), nil
+}
+
+// state is the part of a report Status returns.
+func (r containerReport) state() State {
+	return State{ExitCode: r.ExitCode, RestartCount: r.RestartCount, Running: r.Running, OOMKilled: r.OOMKilled}
 }

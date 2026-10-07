@@ -46,6 +46,10 @@ func (c *counting) Reset(ctx context.Context) error {
 	return c.inner.Reset(ctx)
 }
 
+func (c *counting) Expresses(mutation replay.Mutation) error {
+	return c.inner.Expresses(mutation)
+}
+
 func (c *counting) Run(
 	ctx context.Context,
 	name string,

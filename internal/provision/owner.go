@@ -1284,24 +1284,59 @@ func (e *Engine) StopGracefully(ctx context.Context, c *Container, g Graceful) (
 // killedExit is the exit code of a process ended by SIGKILL.
 const killedExit = 137
 
-// Retire ends a container's part in the check: it is stopped, then removed — except, under Keep,
-// the target, probe or discovery, which is held stopped until the next container of its name is
-// created, so the check's final one survives for the user.
+// Retire ends a container's part in the check: it is stopped, then removed. A target, probe or
+// discovery is removed in the background, while the dependencies are restored for the next run; the
+// next container of its name, and the teardown, wait for that removal. Under Keep one is held stopped
+// instead, until the next container of its name is created, so the check's final one survives for the
+// user.
 func (e *Engine) Retire(ctx context.Context, c *Container) (State, error) {
 	state, err := e.Stop(ctx, c)
 	if err != nil {
 		return state, err
 	}
 
-	if e.keep && oneName(c.kind) {
-		e.mu.Lock()
+	if !oneName(c.kind) {
+		return state, e.Remove(ctx, c)
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if e.keep {
 		e.held[c.name] = c.seq
-		e.mu.Unlock()
 
 		return state, nil
 	}
 
-	return state, e.Remove(ctx, c)
+	done := make(chan error, 1)
+	e.retiring[c.name] = done
+
+	go func() { done <- e.Remove(context.WithoutCancel(ctx), c) }()
+
+	return state, nil
+}
+
+// awaitRetiring waits for the background removal of the retired container of name, if one runs. The
+// outcome is taken only once it has arrived: a wait that ctx ends leaves it for the teardown.
+func (e *Engine) awaitRetiring(ctx context.Context, name string) error {
+	e.mu.Lock()
+	done, retiring := e.retiring[name]
+	e.mu.Unlock()
+
+	if !retiring {
+		return nil
+	}
+
+	select {
+	case err := <-done:
+		e.mu.Lock()
+		delete(e.retiring, name)
+		e.mu.Unlock()
+
+		return err
+	case <-ctx.Done():
+		return fmt.Errorf("wait for the retired %s's removal: %w", name, ctx.Err())
+	}
 }
 
 // oneName reports a kind whose container keeps one name for the whole check.
@@ -1309,8 +1344,13 @@ func oneName(kind rules.Kind) bool {
 	return kind == rules.KindTarget || kind == rules.KindProbe || kind == rules.KindDiscovery
 }
 
-// replaceHeld removes the held container of name, verified gone, before a successor takes its name.
+// replaceHeld removes the held container of name, verified gone, before a successor takes its name,
+// and waits for a retired one's removal.
 func (e *Engine) replaceHeld(ctx context.Context, name string) error {
+	if err := e.awaitRetiring(ctx, name); err != nil {
+		return fmt.Errorf("remove the retired %s before its successor: %w", name, err)
+	}
+
 	e.mu.Lock()
 	seq, held := e.held[name]
 	e.mu.Unlock()

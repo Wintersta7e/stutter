@@ -838,8 +838,15 @@ func (r *observedRun) stage(messages []corpus.Message, first uint64) {
 // consumer under test's deliveries and acknowledgements quiet for the settle period; or, with messages
 // still owed, quiet for the owed-silence limit. Reaching the limit means nothing is moving, so the cut
 // falls in the same place in every run.
+//
+// Work for a fed-back message stops the run at once: a service that republishes what it consumes into
+// its own stream is handed its echo again and again, and the bus would never go quiet.
 func (r *observedRun) settledOrOwed(settle, static, quiesce time.Duration) func(context.Context) (bool, error) {
 	return func(context.Context) (bool, error) {
+		if err := r.fedBackWork(); err != nil {
+			return false, err
+		}
+
 		ledger, silence := r.ledger.Load(), r.silence()
 
 		if silence >= settle && ledger.settled(r.offset()) {
@@ -985,13 +992,12 @@ func (r *observedRun) result(clause string) (replay.Result, error) {
 		return replay.Result{}, err
 	}
 
+	if err := r.fedBackWork(); err != nil {
+		return replay.Result{}, err
+	}
+
 	effects := r.recorder.Effects()
 	unstaged := r.unstagedSequences()
-
-	if worked := len(forMessage(effect.Compared(effects), fedBack)); worked > 0 {
-		return replay.Result{}, fmt.Errorf("%w (stream sequence %s; effects recorded: %d)",
-			errFedBack, strings.Join(unstaged, ", "), worked)
-	}
 
 	var owed, exhausted, capped int
 	if ledger := r.ledger.Load(); ledger != nil {
@@ -1020,6 +1026,17 @@ func (r *observedRun) result(clause string) (replay.Result, error) {
 		ClosedAfterInfo: r.recorder.ClosedAfterInfoCount(),
 		Span:            span,
 	}, nil
+}
+
+// fedBackWork fails a run in which the consumer under test did work for a message Stutter did not stage.
+func (r *observedRun) fedBackWork() error {
+	worked := len(forMessage(effect.Compared(r.recorder.Effects()), fedBack))
+	if worked == 0 {
+		return nil
+	}
+
+	return fmt.Errorf("%w (stream sequence %s; effects recorded: %d)",
+		errFedBack, strings.Join(r.unstagedSequences(), ", "), worked)
 }
 
 // unstagedSequences lists the stream sequences of fed-back deliveries, in order.

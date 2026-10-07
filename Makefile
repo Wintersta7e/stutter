@@ -8,6 +8,61 @@ PKG ?= ./cmd/stutter
 # it (a dynamic artifact a test asks for by name), one in the environment does not, so no shell can
 # silently make the release dynamic.
 CGO = 0
+# Coverage instrumentation, a plain assignment like CGO: only a COVER=1 on make's command line builds
+# an instrumented binary, which only the compose-path coverage audit asks for.
+COVER = 0
+# Which packages make test runs: all, unit (every package but the acceptance tree) or acceptance. CI
+# gives each of the last two a job of its own; locally both run. The acceptance packages drive whole
+# checks through the binary, far past go test's default bound, one package at a time: each already
+# runs as many checks at once as the engine can hold.
+TEST_SET ?= all
+ACCEPTANCE_TIMEOUT ?= 3h
+# CI spreads the acceptance tree over runners: ACCEPTANCE_SHARD names one runner's share, and empty runs
+# the whole tree. A package too long for one runner is cut into shares <package>-1 … <package>-N by
+# top-level test name: each share but the last runs the names its SHARE_ lists, and the last skips every
+# listed name, so a test runs in exactly one share — a new or renamed one in the last. Tests that share
+# one cached check are never listed, so they stay together in the last. rest is every acceptance package
+# not cut, so a new package runs there unlisted. The cut balances wall time measured at four CPUs.
+ACCEPTANCE_SHARD ?=
+ACCEPTANCE_SHARDS := deletion-1 deletion-2 toyflags-1 toyflags-2 variants-1 variants-2 variants-3 variants-4 rest
+SHARE_deletion-1 := TestADSNDecoyIsNeverConnectedTo TestADotEnvProjectNameCreatesNoForeignTag \
+	TestAKilledCheckIsSweptByTheNext TestASecondInterruptThroughTheBinaryLeavesTheRestToTheSweep \
+	TestAnInterruptAfterTheFirstConsumerKeepsTheReport TestTwoConcurrentChecksKeepTheirSoloVerdicts
+SHARE_toyflags-1 := TestAProfileRendersItsServices TestEveryRoleButAttachedIsClassified TestMaxRunsIsPerConsumer \
+	TestProbeStartOwnershipThroughTheBinary TestStreamOwnershipThroughTheBinary
+SHARE_variants-1 := TestALineageDatastoreBehindAMountedDSNIsObserved TestAnUntrustingClientStopsTheCheck \
+	TestArgumentRefusalsNeverReachDocker TestEgressStopsThroughTheBinary TestOutcomeRowsThroughTheBinary \
+	TestSiblingsAndUnusedServicesAreNeverStarted TestTheBuildRouteMovesNoTag TestTheKitchenSinkTargetIsAudited \
+	TestTheLineCounterIsRestoredEveryStart TestXStutterInTwoFilesIsRefusedOnTheFloorBinary
+SHARE_variants-2 := TestABindEditedDuringTheCheckWithholdsEveryVerdict \
+	TestAHalfClosedRequestGetsItsReplyThroughTheRelay TestAResetDatabaseUpstreamIsNamedThroughTheBinary \
+	TestASentinelInEveryInputNeverLeaks TestCommandsWithoutAReportExitByTheirRow TestEachRefusedClassExitsThree \
+	TestEnginePreconditionsRefuseThroughTheBinary TestProvisioningFailuresExitThree TestSharedMountsRenderInTheHeader \
+	TestStorageRefusalsMutateNothing TestStreamOwnershipFailuresExitThree TestTheOrdersHoldOnTheProductionPath
+SHARE_variants-3 := TestAForeignContainerCannotReachTheBusProxy TestAJobCreatesTheStreamOverTheSeedBus \
+	TestAKilledDependencyStopsTheRun TestALateListeningDependencyIsAwaited TestAPostgresKeepingDataInItsVolumeIsRefused \
+	TestAnExternalDatastoreHostRefusesTheCheck TestAnSRVLookupStopsTheCheck TestAnUnusableStateDirectoryRefusesTheCheck \
+	TestBindGuardsThroughTheBinary TestEveryListedRuntimeTrustsTheStub TestEveryReachableRowHasACase \
+	TestTargetExitsThroughTheBinary
+empty :=
+space := $(empty) $(empty)
+comma := ,
+alternation = $(subst $(space),|,$(strip $(1)))
+package_of = $(firstword $(subst -, ,$(1)))
+ACCEPTANCE_CUT := $(sort $(foreach s,$(filter-out rest,$(ACCEPTANCE_SHARDS)),$(call package_of,$(s))))
+ifeq ($(ACCEPTANCE_SHARD),)
+ACCEPTANCE_PKGS := ./internal/acceptance/...
+else ifeq ($(ACCEPTANCE_SHARD),rest)
+ACCEPTANCE_PKGS = $$($(GO) list ./internal/acceptance/... | grep -v $(foreach p,$(ACCEPTANCE_CUT),-e '/$(p)$$'))
+else ifneq ($(filter $(ACCEPTANCE_SHARD),$(ACCEPTANCE_SHARDS)),)
+shard_package := $(call package_of,$(ACCEPTANCE_SHARD))
+shard_listed := $(foreach s,$(filter $(shard_package)-%,$(ACCEPTANCE_SHARDS)),$(SHARE_$(s)))
+ACCEPTANCE_PKGS := ./internal/acceptance/$(shard_package)
+ACCEPTANCE_FLAGS := $(if $(SHARE_$(ACCEPTANCE_SHARD)),-run '^($(call alternation,$(SHARE_$(ACCEPTANCE_SHARD))))$$',\
+	-skip '^($(call alternation,$(shard_listed)))$$')
+else
+$(error ACCEPTANCE_SHARD=$(ACCEPTANCE_SHARD) is none of: $(ACCEPTANCE_SHARDS))
+endif
 TESTGATE := $(GO) run ./tools/testgate
 # The one pin of the unreachable-function check, shared by CI and the local gate; go run leaves go.mod
 # untouched.
@@ -38,9 +93,23 @@ test: ## Race-enabled, shuffled, uncached, with coverage; every outcome counted,
 	@if [ "$${STUTTER_TEST_DOCKER:-}" != skip ]; then \
 		$(MAKE) --no-print-directory compose-floor DEST="$(COMPOSE_FLOOR_DIR)"; \
 	fi
-	STUTTER_TEST_COMPOSE_FLOOR="$(COMPOSE_FLOOR_DIR)/docker-compose" \
-		$(GO) test -race -shuffle=on -count=1 -covermode=atomic -coverprofile=coverage.out -json ./... | \
-		$(TESTGATE) count
+	@[ "$(TEST_SET)" = all ] || [ "$(TEST_SET)" = unit ] || [ "$(TEST_SET)" = acceptance ] || \
+		{ echo "test: TEST_SET=$(TEST_SET) is not all, unit or acceptance" >&2; exit 2; }
+	@# Both sets run whatever the first one's outcome; the counter judges every event of both.
+	export STUTTER_TEST_COMPOSE_FLOOR="$(COMPOSE_FLOOR_DIR)/docker-compose"; { \
+		if [ "$(TEST_SET)" != acceptance ]; then \
+			$(GO) test -race -shuffle=on -count=1 -covermode=atomic -coverprofile=coverage.out -json \
+				$$($(GO) list ./... | grep -v '/internal/acceptance/') || true; \
+		fi; \
+		if [ "$(TEST_SET)" != unit ]; then \
+			$(GO) test -race -shuffle=on -count=1 -p 1 -timeout $(ACCEPTANCE_TIMEOUT) -json $(ACCEPTANCE_FLAGS) \
+				$(ACCEPTANCE_PKGS) || true; \
+		fi; \
+	} | $(TESTGATE) count $(if $(filter unit,$(TEST_SET)),-audited=excluded)
+
+.PHONY: acceptance-shards
+acceptance-shards: ## Print ACCEPTANCE_SHARDS as a JSON array: CI's acceptance matrix
+	@printf '[%s]\n' '$(subst $(space),$(comma),$(foreach s,$(ACCEPTANCE_SHARDS),"$(s)"))'
 
 .PHONY: compose-floor
 compose-floor: ## Install the oldest supported compose plugin as $(DEST)/docker-compose, checksum verified
@@ -79,7 +148,7 @@ localproofs: ## List the proofs CI never compiles, and fail on a production file
 
 .PHONY: build
 build: ## Build the CLI: the one build of the product, static unless CGO=1 is passed to make
-	CGO_ENABLED=$(CGO) $(GO) build -trimpath -o $(BIN) $(PKG)
+	CGO_ENABLED=$(CGO) $(GO) build -trimpath $(if $(filter 1,$(COVER)),-cover -coverpkg=./...) -o $(BIN) $(PKG)
 
 .PHONY: static-check
 static-check: ## Fail unless $(BIN) was built without cgo and has no ELF interpreter

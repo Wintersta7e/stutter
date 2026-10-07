@@ -365,11 +365,14 @@ func (s *server) relay(ctx context.Context, client net.Conn, upstream netip.Addr
 	Splice(client, conn)
 }
 
-// dial opens a host-side connection and frames it with the preamble.
+// dial opens a host-side connection and frames it with the preamble. A refusal is dialled again within
+// refusedPatience: the host listens on every upstream a relay is given, so a refusal is a listener the
+// engine's host alias does not forward yet, not one that is missing.
 func (s *server) dial(ctx context.Context, upstream netip.AddrPort, port uint16) (net.Conn, error) {
-	var dialer net.Dialer
+	dialCtx, cancel := context.WithTimeout(ctx, refusedPatience)
+	defer cancel()
 
-	conn, err := dialer.DialContext(ctx, "tcp4", upstream.String())
+	conn, err := dialRefused(dialCtx, upstream)
 	if err != nil {
 		return nil, fmt.Errorf("dial %s for port %d: %w", upstream, port, err)
 	}

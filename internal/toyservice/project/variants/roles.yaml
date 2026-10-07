@@ -1,0 +1,26 @@
+# Every role but attached: a sibling the service calls, a service nothing reaches, and one only a
+# profile starts.
+services:
+  app:
+    environment:
+      TOY_CALL_SIBLING: http://notifier:8080/v1/notify
+
+  notifier:
+    image: ${TOY_LINE_IMAGE:-toy.invalid/line:local}
+    command: ["serve"]
+    environment:
+      NATS_URL: nats://bus:4222
+
+  spare:
+    image: ${TOY_LINE_IMAGE:-toy.invalid/line:local}
+    command: ["line"]
+    networks: [elsewhere]
+
+  reporting:
+    image: ${TOY_LINE_IMAGE:-toy.invalid/line:local}
+    command: ["line"]
+    networks: [elsewhere]
+    profiles: [extra]
+
+networks:
+  elsewhere: {}

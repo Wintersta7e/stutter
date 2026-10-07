@@ -64,6 +64,8 @@ type fakeEngine struct {
 	afterCreate func(typ ResourceType, obj *fakeObject)
 	// hang names verbs whose calls block until their context ends, as a hung engine does.
 	hang map[string]bool
+	// gate holds every call of a verb until its channel is closed, as a slow engine does.
+	gate map[string]chan struct{}
 	// unreadable names templates whose inspect exits 1 on an object the engine holds, as a template
 	// naming a key the object's JSON lacks does.
 	unreadable map[string]bool
@@ -73,6 +75,9 @@ type fakeEngine struct {
 	// refuseStart, when set, is the engine's answer to starting a container: empty starts it, anything
 	// else refuses the start with that line.
 	refuseStart func(inspect *containerReport) string
+	// answered, when set, runs after each read or removal is answered, with the engine locked: another
+	// party acting between two of the check's calls.
+	answered func(verb string)
 	// registry holds the images a pull can land, by reference.
 	registry    map[string]*fakeObject
 	ledgerPath  string
@@ -181,8 +186,12 @@ func (f *fakeEngine) call(ctx context.Context, req request) (result, error) {
 	f.calls = append(f.calls, fakeCall{
 		verb: spec.name, argv: argv, lastLedger: f.lastLedgerLine(), stdin: string(stdin), env: req.extraEnv,
 	})
-	hung := f.hang[spec.name]
+	hung, gate := f.hang[spec.name], f.gate[spec.name]
 	f.mu.Unlock()
+
+	if gate != nil {
+		<-gate
+	}
 
 	if hung {
 		<-ctx.Done()
@@ -216,7 +225,12 @@ func (f *fakeEngine) call(ctx context.Context, req request) (result, error) {
 		return answer()
 	}
 
-	return f.answer(req.verb, spec, rest)
+	res, answerErr := f.answer(req.verb, spec, rest)
+	if f.answered != nil {
+		f.answered(spec.name)
+	}
+
+	return res, answerErr
 }
 
 // imageAnswers answers the calls that make images: pull, build, import and commit.

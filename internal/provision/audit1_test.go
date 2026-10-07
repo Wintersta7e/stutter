@@ -36,6 +36,8 @@ func spawnersAllowed() map[string]string {
 		auditFile:                      "runs git ls-files",
 		decoyFile:                      "the test-decoy helper",
 		"internal/dockertest/build.go": "the build helper",
+		"internal/acceptance/audit/run.go": "the binary audit helper: runs the product binary under audit, " +
+			"and its clean of what a failed check left",
 	}
 }
 
@@ -239,10 +241,11 @@ func production(path string) bool {
 	return !strings.HasSuffix(path, "_test.go")
 }
 
-// product reports a file of the product itself: not a test, and not the test helpers, which no
-// product file may import.
+// product reports a file of the product itself: not a test, and not the test helpers — the Docker
+// helpers and the acceptance helpers built on them — which no product file may import.
 func product(path string) bool {
-	return production(path) && !strings.HasPrefix(path, "internal/dockertest/")
+	return production(path) && !strings.HasPrefix(path, "internal/dockertest/") &&
+		!strings.HasPrefix(path, "internal/acceptance/")
 }
 
 // provisionFile reports a file of the provision package itself.

@@ -379,3 +379,52 @@ func TestCoverageLinesHoldTheInvariant(t *testing.T) {
 		t.Errorf("gate mode renders coverage %q, want none", got)
 	}
 }
+
+// TestTheClosingLineSaysWhyNothingWasInjected: a consumer nothing was injected against closes its
+// coverage with why — no fault was legal, or the legal ones could not be expressed on this path — and
+// one a fault was attempted against closes with neither.
+func TestTheClosingLineSaysWhyNothingWasInjected(t *testing.T) {
+	t.Parallel()
+
+	const refusing = "MaxDeliver: 1"
+
+	shapes := []struct {
+		name     string
+		want     string
+		coverage []Coverage
+	}{
+		{
+			name: "none legal", want: noLegalFault,
+			coverage: []Coverage{{Fault: policy.FaultDuplicate, Clause: refusing}},
+		},
+		{
+			name: "legal, none expressed", want: noFaultExpressed,
+			coverage: []Coverage{
+				{Fault: policy.FaultDuplicate, Clause: refusing},
+				{Fault: policy.FaultReorder, Pairs: 1, Unexpressed: 1, Legal: true},
+			},
+		},
+		{
+			name: "one attempted",
+			coverage: []Coverage{
+				{Fault: policy.FaultDuplicate, Pairs: 1, Attempted: 1, Legal: true},
+				{Fault: policy.FaultReorder, Pairs: 1, Unexpressed: 1, Legal: true},
+			},
+		},
+	}
+
+	for _, shape := range shapes {
+		health := Health{Messages: 1, Delivered: 1, Effects: 1}
+		checked := ConsumerCheck{Name: testConsumer, Outcome: OutcomeChecked, Admitted: 1, Report: Report{
+			Gates: heldObservation(), Health: &health, Coverage: shape.coverage,
+		}}
+
+		rendered := strings.Join(coverageLinesOf(checked.lines(1)), "\n")
+
+		for _, closing := range []string{noLegalFault, noFaultExpressed} {
+			if got := strings.Contains(rendered, closing); got != (closing == shape.want) {
+				t.Errorf("%s: renders %q = %v, want %v:\n%s", shape.name, closing, got, closing == shape.want, rendered)
+			}
+		}
+	}
+}

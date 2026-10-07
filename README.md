@@ -147,22 +147,127 @@ outside that will be poor.
 ## What a run looks like
 
 ```
-$ stutter check --postgres "$DSN" --max-runs 3
+$ stutter check --compose compose.yaml --service app --stream ORDERS --corpus messages
 
-Scanned 1 consumer over 3 recorded messages.
+Compose: project toy, 1 file
+      file compose.yaml
+      no .env read; compose printed 0 lines on stderr
+Declared: none beyond the four names
+Dependencies: 5 services besides the one under test; 4 started with it
+      bus (bus): 4222/nats, 8222/http; not started
+      db (datastore): 5432/pg
+      line (other): 7000/opaque
+      line-seed (job)
+      migrate (job)
+Seeds: 2 started dependencys
+      db (postgres): jobs migrate; mounts /var/lib/postgresql tmpfs
+      line (other): jobs line-seed; mounts /var/lib/line template
+Spec changes: 7 changes
+      networks → Stutter's network
+      volumes[0] → mounted read-only
+      hostname → a per-check constant
+      CA variables set: SSL_CERT_FILE, NODE_EXTRA_CA_CERTS, REQUESTS_CA_BUNDLE, AWS_CA_BUNDLE
+      bind /shared from <project>/shared mounted read-only
+      volume at /data substituted by a fresh one per start
+      1 bind source fingerprinted, 3 entrys beneath them
+Corpus: stream ORDERS, directory messages
+      5 messages, 1 .headers sidecar, 1 dotfile skipped
+External hosts: 3 hosts answered by the stub
+      rates.example.test: 1 call over TLS, default reply, 6 off-script
+      registry.example.test: 5 calls over cleartext, default reply, 0 off-script
+      stock.example.test: 1 call over cleartext, default reply, 6 off-script
+Not observed: what this check cannot see
+      UDP traffic: never proxied, so never compared
+      hosts named by IP literal or loopback bypass DNS and reach no proxy
+      the service's own loopback: traffic inside its container is never seen
+      ports 64512–65535 of external hosts: the stub relay's own source ports, never answered
+      line is observed as bytes only: a divergence there is reported but not described
+Reach: Stutter's proxies are reachable from every container on the engine during a check; a connection without this check's token is refused and counted
+      0 foreign connections refused; 0 connections while no run was attached
+Setup egress: jobs and dependencies may reach the network during setup, unobserved
+
+Scanned 6 discovered consumers over 5 corpus messages.
+
+PASS  headerguard            1 of 5 corpus messages admitted; faults licensed by its discovered configuration
 Gates held: observation, determinism.
-Clean run: 3 messages delivered 3 times, producing 7 effects.
+Clean run: 1 message delivered 1 time, producing 2 effects.
 
-FAIL  reserve_stock          duplicate delivery       the service did different work under the fault
-      minimal repro: messages #1
-      mutated run: pg.query INSERT INTO audit (id, order_id, at) VALUES ($1, $2, $3)
-      legal because: AckPolicy: explicit with MaxDeliver 6 — an unacknowledged message is redelivered
+      coverage  duplicate delivery: legal, 1 pair — 1 attempted, 0 unexpressed, 0 cut by the run budget
+      coverage  crash before ack: legal, 1 pair — 1 attempted, 0 unexpressed, 0 cut by the run budget
+      coverage  delayed delivery: legal, 1 pair — 0 attempted, 1 unexpressed, 0 cut by the run budget
+      coverage  reordering: legal, 1 pair — 0 attempted, 1 unexpressed, 0 cut by the run budget
 
-WARN  reserve_stock          duplicate delivery       the service did different work under the fault
-      minimal repro: messages #3
-      mutated run: nats.publish kv.create bucket=claims key=3
-      a repeated outbound call may be a charge or may be harmless and Stutter cannot tell
-      which — declare an invariant to promote or silence it
+WARN  httpguard              1 of 5 corpus messages admitted; faults licensed by its discovered configuration
+Gates held: observation, determinism.
+Clean run: 1 message delivered 1 time, producing 3 effects.
+
+      coverage  duplicate delivery: legal, 1 pair — 1 attempted, 0 unexpressed, 0 cut by the run budget
+      coverage  crash before ack: legal, 1 pair — 1 attempted, 0 unexpressed, 0 cut by the run budget
+      coverage  delayed delivery: legal, 1 pair — 0 attempted, 1 unexpressed, 0 cut by the run budget
+      coverage  reordering: legal, 1 pair — 0 attempted, 1 unexpressed, 0 cut by the run budget
+
+PASS  idempotent             1 of 5 corpus messages admitted; faults licensed by its discovered configuration
+Gates held: observation, determinism.
+Clean run: 1 message delivered 1 time, producing 2 effects.
+
+      coverage  duplicate delivery: legal, 1 pair — 1 attempted, 0 unexpressed, 0 cut by the run budget
+      coverage  crash before ack: legal, 1 pair — 1 attempted, 0 unexpressed, 0 cut by the run budget
+      coverage  delayed delivery: legal, 1 pair — 0 attempted, 1 unexpressed, 0 cut by the run budget
+      coverage  reordering: legal, 1 pair — 0 attempted, 1 unexpressed, 0 cut by the run budget
+
+PASS  kvguard                1 of 5 corpus messages admitted; faults licensed by its discovered configuration
+Gates held: observation, determinism.
+Clean run: 1 message delivered 1 time, producing 3 effects.
+
+      coverage  duplicate delivery: legal, 1 pair — 1 attempted, 0 unexpressed, 0 cut by the run budget
+      coverage  crash before ack: legal, 1 pair — 1 attempted, 0 unexpressed, 0 cut by the run budget
+      coverage  delayed delivery: legal, 1 pair — 0 attempted, 1 unexpressed, 0 cut by the run budget
+      coverage  reordering: legal, 1 pair — 0 attempted, 1 unexpressed, 0 cut by the run budget
+
+FAIL  planted                1 of 5 corpus messages admitted; faults licensed by its discovered configuration
+Gates held: observation, determinism.
+Clean run: 1 message delivered 1 time, producing 6 effects.
+
+      coverage  duplicate delivery: legal, 1 pair — 1 attempted, 0 unexpressed, 0 cut by the run budget
+      coverage  crash before ack: legal, 1 pair — 1 attempted, 0 unexpressed, 0 cut by the run budget
+      coverage  delayed delivery: legal, 1 pair — 0 attempted, 1 unexpressed, 0 cut by the run budget
+      coverage  reordering: legal, 1 pair — 0 attempted, 1 unexpressed, 0 cut by the run budget
+
+NOT COVERED uncovered              0 of 5 corpus messages admitted; faults licensed by its discovered configuration
+      its filter subjects admit no corpus message, so it was never run
+
+FAIL  planted                crash before ack         the service did different work under the fault
+      minimal repro: messages #1 (1.orders.rmw.json)
+      mutated run: pg.query SELECT qty FROM toy.stock WHERE sku = $1 -- args: <msg:sku>
+      legal because: AckPolicy: explicit with MaxDeliver 5 — an unacknowledged message is redelivered, allowing the 3 deliveries a crash loop needs
+
+FAIL  planted                duplicate delivery       the service did different work under the fault
+      minimal repro: messages #1 (1.orders.rmw.json)
+      mutated run: pg.query SELECT qty FROM toy.stock WHERE sku = $1 -- args: <msg:sku>
+      legal because: AckPolicy: explicit with MaxDeliver 5 — an unacknowledged message is redelivered
+
+WARN  httpguard              crash before ack         the service did different work under the fault  [guard-dependent]
+      minimal repro: messages #4 (4.orders.quote.json)
+      mutated run: http.request GET rates.example.test/v1/seen/<msg:order_id> headers=[accept-encoding: gzip]
+      legal because: AckPolicy: explicit with MaxDeliver 5 — an unacknowledged message is redelivered, allowing the 3 deliveries a crash loop needs
+      off-script: effects 3, 4, 6, 7 were absent from the clean run and received the default stub
+      guard-dependent: the handler read a stubbed dependency at effect 0, before its first divergent effect at 3
+      a stubbed reply may have decided this — give that endpoint a reply with --routes to get a firm verdict
+      a repeated outbound call may be a charge or may be harmless and Stutter cannot tell which; invariants that promote or silence it are declared from Go only
+
+WARN  httpguard              duplicate delivery       the service did different work under the fault  [guard-dependent]
+      minimal repro: messages #4 (4.orders.quote.json)
+      mutated run: http.request GET rates.example.test/v1/seen/<msg:order_id> headers=[accept-encoding: gzip]
+      legal because: AckPolicy: explicit with MaxDeliver 5 — an unacknowledged message is redelivered
+      off-script: effects 3, 4 were absent from the clean run and received the default stub
+      guard-dependent: the handler read a stubbed dependency at effect 0, before its first divergent effect at 3
+      a stubbed reply may have decided this — give that endpoint a reply with --routes to get a firm verdict
+      a repeated outbound call may be a charge or may be harmless and Stutter cannot tell which; invariants that promote or silence it are declared from Go only
+
+NOTE  2 warnings are guard-dependent: Stutter could not decide, rather than deciding the
+      divergence was acceptable. Give the stub named above a reply with --routes to get a firm verdict.
+
+Consumers: not-selected 0, not-covered 1, setup 0, gate 0, fail 1, warn 1, held 0, pass 3 = 6 discovered
 ```
 
 Exit codes: `0` all clear · `1` at least one failure · `2` a gate was violated so
