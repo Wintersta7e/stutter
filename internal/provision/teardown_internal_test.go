@@ -146,7 +146,7 @@ func TestRetentionFollowsTheOutcome(t *testing.T) {
 		},
 		{name: "keep", keep: true, retention: DiscardLogs, lastOp: opKept, want: []string{
 			"bus/", "bus/B0/", "bus/B0/x", "bus/store/", "bus/store/x", "ca.pem", "docker-config/",
-			invocationLog, "logs/", "logs/target-7.log",
+			"docker-config/config.json", invocationLog, "logs/", "logs/target-7.log",
 		}},
 	}
 

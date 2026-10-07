@@ -140,6 +140,41 @@ func TestTheLayoutHasOneOwner(t *testing.T) {
 	}
 }
 
+// Constructed mode's client config declares one auth, for a reserved registry, and nothing else: an
+// auth stops the CLI searching PATH for a credential store on every call, and any other key would be
+// client state the mode exists to keep out.
+func TestTheClientConfigDeclaresOnlyAReservedAuth(t *testing.T) {
+	t.Parallel()
+
+	engine := openShimEngine(t, "")
+	path := filepath.Join(engine.PrivateDir(), dockerConfigDir, clientConfig)
+
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode().Perm() != fileMode {
+		t.Fatalf("the client config is missing or not %v: %v", fileMode, err)
+	}
+
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var config map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(body, &config); err != nil {
+		t.Fatalf("the client config does not parse: %v", err)
+	}
+
+	if len(config) != 1 || len(config["auths"]) == 0 {
+		t.Fatalf("client config = %s, want one auths entry and no other key", body)
+	}
+
+	for registry, auth := range config["auths"] {
+		if !strings.HasSuffix(registry, ".invalid") || string(auth) != "{}" {
+			t.Errorf("auths[%q] = %s, want an empty entry for a reserved registry", registry, auth)
+		}
+	}
+}
+
 // snakeKey is a key the invocation log may carry.
 var snakeKey = regexp.MustCompile(`^[a-z]+(_[a-z]+)*$`)
 
