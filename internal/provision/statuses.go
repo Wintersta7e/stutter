@@ -1,7 +1,6 @@
 package provision
 
 import (
-	"bytes"
 	"context"
 )
 
@@ -35,39 +34,28 @@ func (e *Engine) Statuses(ctx context.Context, cs []*Container) []StatusRead {
 	return reads
 }
 
-// statusesAtOnce is Statuses' one inspect: one line per container, in argument order, each the
-// container it was asked for.
+// statusesAtOnce is Statuses' one inspect, for containers this check owns.
 func (e *Engine) statusesAtOnce(ctx context.Context, cs []*Container) ([]State, bool) {
-	if len(cs) == 0 {
-		return nil, true
-	}
-
-	args := make([]arg, 0, len(cs)+1)
-	args = append(args, arg{val: containerTemplate})
+	ids := make([]string, 0, len(cs))
 
 	for _, c := range cs {
 		if e.owns(c) != nil {
 			return nil, false
 		}
 
-		args = append(args, arg{val: c.id})
+		ids = append(ids, c.id)
 	}
 
-	res, err := e.run.call(ctx, request{verb: verbInspect, args: args})
-	if err != nil {
-		return nil, false
-	}
-
-	lines := bytes.Split(bytes.TrimSpace(res.out), []byte("\n"))
-	if len(lines) != len(cs) {
+	lines, ok := e.readMany(ctx, verbInspect, containerTemplate, ids)
+	if !ok {
 		return nil, false
 	}
 
 	states := make([]State, len(cs))
 
-	for i, line := range lines {
+	for i, c := range cs {
 		var report containerReport
-		if decodeJSON(line, &report) != nil || report.ID != cs[i].id {
+		if decodeJSON(lines[c.id], &report) != nil {
 			return nil, false
 		}
 

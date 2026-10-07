@@ -148,17 +148,22 @@ func (e *Engine) Occupied(ctx context.Context) ([]Occupied, error) {
 	return out, nil
 }
 
-// engineNetworks reads every network the engine holds. One removed between the listing and its
-// inspect is skipped.
+// engineNetworks reads every network the engine holds, with one inspect when it answers for all of
+// them. Otherwise each is read alone, and one removed between the listing and its inspect is skipped.
 func (e *Engine) engineNetworks(ctx context.Context) ([]networkReport, error) {
 	res, err := e.run.call(ctx, request{verb: verbNetworkList, args: []arg{{val: idTemplate}}})
 	if err != nil {
 		return nil, err
 	}
 
+	ids := strings.Fields(string(res.out))
+	if out, ok := e.networksAtOnce(ctx, ids); ok {
+		return out, nil
+	}
+
 	var out []networkReport
 
-	for id := range strings.FieldsSeq(string(res.out)) {
+	for _, id := range ids {
 		var report networkReport
 
 		found, err := e.read(ctx, request{verb: verbNetworkInspect, args: []arg{{val: networkTemplate}, {val: id}}},
@@ -173,6 +178,24 @@ func (e *Engine) engineNetworks(ctx context.Context) ([]networkReport, error) {
 	}
 
 	return out, nil
+}
+
+// networksAtOnce is engineNetworks' one inspect, in the listing's order.
+func (e *Engine) networksAtOnce(ctx context.Context, ids []string) ([]networkReport, bool) {
+	lines, ok := e.readMany(ctx, verbNetworkInspect, networkTemplate, ids)
+	if !ok {
+		return nil, false
+	}
+
+	out := make([]networkReport, len(ids))
+
+	for i, id := range ids {
+		if decodeJSON(lines[id], &out[i]) != nil {
+			return nil, false
+		}
+	}
+
+	return out, true
 }
 
 // InspectNetwork reads back a network the check created.

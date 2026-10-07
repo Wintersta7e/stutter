@@ -73,6 +73,9 @@ type fakeEngine struct {
 	// refuseStart, when set, is the engine's answer to starting a container: empty starts it, anything
 	// else refuses the start with that line.
 	refuseStart func(inspect *containerReport) string
+	// answered, when set, runs after each read or removal is answered, with the engine locked: another
+	// party acting between two of the check's calls.
+	answered func(verb string)
 	// registry holds the images a pull can land, by reference.
 	registry    map[string]*fakeObject
 	ledgerPath  string
@@ -216,7 +219,12 @@ func (f *fakeEngine) call(ctx context.Context, req request) (result, error) {
 		return answer()
 	}
 
-	return f.answer(req.verb, spec, rest)
+	res, answerErr := f.answer(req.verb, spec, rest)
+	if f.answered != nil {
+		f.answered(spec.name)
+	}
+
+	return res, answerErr
 }
 
 // imageAnswers answers the calls that make images: pull, build, import and commit.
