@@ -305,6 +305,20 @@ func (s *Sandbox) Run(
 	return s.runDriven(ctx, name, mutation, retain)
 }
 
+// Expresses refuses what runObserved would: a fault whose lever acts before an undriven service has
+// been handed the message. A driven run expresses every mutation it is given.
+func (s *Sandbox) Expresses(mutation replay.Mutation) error {
+	if s.cfg.Start == nil {
+		return nil
+	}
+
+	if _, err := replay.NewWirePolicy(mutation); err != nil {
+		return fmt.Errorf("express %s on the wire: %w", mutation.Fault(), err)
+	}
+
+	return nil
+}
+
 // runDriven replays the corpus into a service Stutter dispatches to, injecting the fault itself.
 func (s *Sandbox) runDriven(
 	ctx context.Context,

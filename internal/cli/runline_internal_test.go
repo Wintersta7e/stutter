@@ -45,6 +45,8 @@ func (s *scriptedSession) Run(_ context.Context, name string, _ replay.Mutation,
 	return replay.Result{Span: s.span}, nil
 }
 
+func (*scriptedSession) Expresses(replay.Mutation) error { return nil }
+
 // TestEveryRunPrintsOneRunLine: every run of a consumer check, failed or not, is one line on stderr,
 // named by what the check asked for rather than by what the check calls its pass.
 func TestEveryRunPrintsOneRunLine(t *testing.T) {

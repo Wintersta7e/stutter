@@ -1089,6 +1089,10 @@ func (l *ledger) Reset(ctx context.Context) error {
 	return l.inner.Reset(ctx)
 }
 
+func (l *ledger) Expresses(mutation replay.Mutation) error {
+	return l.inner.Expresses(mutation)
+}
+
 func (l *ledger) Run(
 	ctx context.Context,
 	name string,

@@ -97,6 +97,11 @@ func (s *timedSession) Run(
 	return result, err //nolint:wrapcheck // a decorator: the inner session's error is the check's.
 }
 
+// Expresses asks the inner session; a refusal is not a run, so it prints no run line.
+func (s *timedSession) Expresses(mutation replay.Mutation) error {
+	return s.inner.Expresses(mutation) //nolint:wrapcheck // a decorator: the inner session's error is the check's.
+}
+
 // runClass is what a run was asked to do: a shrink keeps a subset of the messages, a clean run injects
 // nothing, and every other run injects its fault.
 func runClass(mutation replay.Mutation, retain []uint64) string {
