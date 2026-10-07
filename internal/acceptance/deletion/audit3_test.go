@@ -682,8 +682,7 @@ func TestAFailedCheckKeepsOnlyItsLogs(t *testing.T) {
 
 	// A whole-check setup failure ends the report: it must be the target's own exit, not a failure the
 	// exit set off.
-	stdout := strings.Split(strings.TrimSpace(r.Stdout), "\n")
-	last := stdout[len(stdout)-1]
+	last := reportEnd(r)
 	t.Logf("the report ends: %q", last)
 
 	if !regexp.MustCompile(`\b` + targetExit + `\b`).MatchString(last) {

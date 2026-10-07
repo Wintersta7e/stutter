@@ -40,6 +40,13 @@ const (
 	uncoveredName = "uncovered"
 )
 
+// reportEnd is the last line of an invocation's report: a setup failure names itself there.
+func reportEnd(r audit.Result) string {
+	lines := strings.Split(strings.TrimSpace(r.Stdout), "\n")
+
+	return lines[len(lines)-1]
+}
+
 func TestAnInterruptAfterTheFirstConsumerKeepsTheReport(t *testing.T) {
 	t.Parallel()
 
@@ -103,9 +110,15 @@ func TestASecondInterruptThroughTheBinaryLeavesTheRestToTheSweep(t *testing.T) {
 	gone := first.Ended.Sub(second)
 	t.Logf("gone %v after the second interrupt; ended by %v", gone, first.Signal)
 
-	if first.Signal != syscall.SIGINT || gone > secondSignalBound {
-		t.Errorf("ended by %v %v after the second interrupt, want SIGINT within %v", first.Signal, gone,
-			secondSignalBound)
+	// A check the second interrupt did not kill ended by itself and tore itself down: nothing is left
+	// for the next invocations to find, so they are not run.
+	if first.Signal != syscall.SIGINT {
+		t.Fatalf("the check ended by exit %d signal %v, not killed by the second interrupt; its report ends %q",
+			first.ExitCode, first.Signal, reportEnd(first))
+	}
+
+	if gone > secondSignalBound {
+		t.Errorf("gone %v after the second interrupt, want within %v", gone, secondSignalBound)
 	}
 
 	t.Logf("ledger ops after the kill: %v", readLedger(t, first))
@@ -137,8 +150,8 @@ func TestAKilledCheckIsSweptByTheNext(t *testing.T) {
 	t.Logf("the killed check left %d resources", count(left))
 
 	if first.Signal != syscall.SIGKILL || count(left) == 0 {
-		t.Fatalf("ended by %v leaving %d resources: the kill must leave something to sweep", first.Signal,
-			count(left))
+		t.Fatalf("ended by exit %d signal %v leaving %d resources: the kill must leave something to sweep; "+
+			"its report ends %q", first.ExitCode, first.Signal, count(left), reportEnd(first))
 	}
 
 	next := audit.Run(t, audit.Invocation{
@@ -392,8 +405,8 @@ func TestAKilledBuildLeavesNoDockerChild(t *testing.T) {
 		held.group)
 
 	if held.plugin == 0 || !aliveAtKill || first.Signal != syscall.SIGKILL {
-		t.Fatalf("plugin %d alive=%v, ended by %v: the kill must land while the plugin is held", held.plugin,
-			aliveAtKill, first.Signal)
+		t.Fatalf("plugin %d alive=%v, ended by exit %d signal %v: the kill must land while the plugin is held; "+
+			"its report ends %q", held.plugin, aliveAtKill, first.ExitCode, first.Signal, reportEnd(first))
 	}
 
 	time.Sleep(time.Until(killed.Add(goneWithin)))
