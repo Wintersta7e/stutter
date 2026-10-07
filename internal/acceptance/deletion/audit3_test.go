@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -189,6 +190,10 @@ func readStores(t *testing.T, r audit.Result) {
 	}
 }
 
+// targetExit is the code the failed check's target exits with at startup: one no other part of a
+// check prints.
+const targetExit = "23"
+
 // failedCheck runs, once for the package, a toy check whose service exits at startup.
 func failedCheck(t *testing.T) audit.Result {
 	t.Helper()
@@ -197,7 +202,7 @@ func failedCheck(t *testing.T) audit.Result {
 		t.Helper()
 
 		project := audit.Fixture(t)
-		knobs := project.Knobs(t, appService, map[string]string{"TOY_EXIT_AT": "startup"})
+		knobs := project.Knobs(t, appService, map[string]string{"TOY_EXIT_AT": "startup", "TOY_EXIT_CODE": targetExit})
 
 		return audit.Run(t, audit.Invocation{
 			Project: &project, PlantFull: true, Expect: audit.Provisions,
@@ -673,6 +678,16 @@ func TestAFailedCheckKeepsOnlyItsLogs(t *testing.T) {
 	r := failedCheck(t)
 	if r.ExitCode != report.ExitSetupError {
 		t.Errorf("exit %d, want 3\n%s", r.ExitCode, r.Stdout)
+	}
+
+	// A whole-check setup failure ends the report: it must be the target's own exit, not a failure the
+	// exit set off.
+	stdout := strings.Split(strings.TrimSpace(r.Stdout), "\n")
+	last := stdout[len(stdout)-1]
+	t.Logf("the report ends: %q", last)
+
+	if !regexp.MustCompile(`\b` + targetExit + `\b`).MatchString(last) {
+		t.Errorf("the report's setup failure never names the target's exit code %s: %q", targetExit, last)
 	}
 
 	logs := 0
