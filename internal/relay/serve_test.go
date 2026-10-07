@@ -444,6 +444,79 @@ func TestRelayTransport(t *testing.T) {
 	})
 }
 
+// TestARelayWaitsForAHostListenerThatOpensLate: the host opens the seed bus's listener just before that
+// relay starts, and through the engine's host alias a listener that new is refused for up to a second.
+// A relay that dialled once reset a job's first connection; it dials again until the host answers.
+func TestARelayWaitsForAHostListenerThatOpensLate(t *testing.T) {
+	t.Parallel()
+
+	upstream := netip.AddrPortFrom(localhost, freePort(t))
+	port := freePort(t)
+	token := mustToken(t)
+	spec := relay.Spec{
+		Bind:      netip.MustParsePrefix("127.0.0.1/32"),
+		Listeners: []relay.Listener{{Upstream: upstream, Port: port}},
+		Token:     token,
+	}
+
+	run := startRelay(t, spec.Args())
+	run.ready(t)
+
+	var dialer net.Dialer
+
+	client, err := dialer.DialContext(t.Context(), "tcp4", netip.AddrPortFrom(localhost, port).String())
+	if err != nil {
+		t.Fatalf("dial the relay: %v", err)
+	}
+
+	t.Cleanup(func() { _ = client.Close() })
+	bound(t, client)
+
+	// The relay's first dials are refused, as through a host alias that does not forward the port yet.
+	time.Sleep(300 * time.Millisecond)
+
+	var config net.ListenConfig
+
+	host, err := config.Listen(t.Context(), "tcp4", upstream.String())
+	if err != nil {
+		t.Fatalf("listen on the upstream: %v", err)
+	}
+
+	t.Cleanup(func() { _ = host.Close() })
+
+	tcpHost, isTCP := host.(*net.TCPListener)
+	if !isTCP {
+		t.Fatalf("the upstream listener is a %T, want a TCP listener", host)
+	}
+
+	if err = tcpHost.SetDeadline(time.Now().Add(ioBound)); err != nil {
+		t.Fatalf("bound the upstream's accept: %v", err)
+	}
+
+	accepted, err := host.Accept()
+	if err != nil {
+		t.Fatalf("the relay never dialled the host once it listened: %v; relay stderr: %s", err, run.stderr)
+	}
+
+	t.Cleanup(func() { _ = accepted.Close() })
+	bound(t, accepted)
+
+	relayed, err := relay.Accept(accepted, token)
+	if err != nil || relayed.DestinationPort() != port {
+		t.Fatalf("relay.Accept() = %v; want the preamble for port %d", err, port)
+	}
+
+	up, down := []byte("u"), make([]byte, 1)
+
+	if _, err = client.Write(up); err == nil {
+		_, err = io.ReadFull(relayed, down)
+	}
+
+	if err != nil || !bytes.Equal(down, up) {
+		t.Errorf("the service's byte reached the host as %q, %v; want %q", down, err, up)
+	}
+}
+
 // TestAnUpstreamResetReachesTheServiceAsAReset is the host side's half of passing a reset through: a
 // dependency that resets is reported to the service as a reset, never as a clean close, and the
 // other way round.
