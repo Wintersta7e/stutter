@@ -16,8 +16,53 @@ COVER = 0
 # checks through the binary, far past go test's default bound, one package at a time: each already
 # runs as many checks at once as the engine can hold.
 TEST_SET ?= all
-ACCEPTANCE_PKGS := ./internal/acceptance/...
 ACCEPTANCE_TIMEOUT ?= 3h
+# CI spreads the acceptance tree over runners: ACCEPTANCE_SHARD names one runner's share, and empty runs
+# the whole tree. A package too long for one runner is cut into shares <package>-1 … <package>-N by
+# top-level test name: each share but the last runs the names its SHARE_ lists, and the last skips every
+# listed name, so a test runs in exactly one share — a new or renamed one in the last. Tests that share
+# one cached check are never listed, so they stay together in the last. rest is every acceptance package
+# not cut, so a new package runs there unlisted. The cut balances wall time measured at four CPUs.
+ACCEPTANCE_SHARD ?=
+ACCEPTANCE_SHARDS := deletion-1 deletion-2 toyflags-1 toyflags-2 variants-1 variants-2 variants-3 variants-4 rest
+SHARE_deletion-1 := TestADSNDecoyIsNeverConnectedTo TestADotEnvProjectNameCreatesNoForeignTag \
+	TestAKilledCheckIsSweptByTheNext TestASecondInterruptThroughTheBinaryLeavesTheRestToTheSweep \
+	TestAnInterruptAfterTheFirstConsumerKeepsTheReport TestTwoConcurrentChecksKeepTheirSoloVerdicts
+SHARE_toyflags-1 := TestAProfileRendersItsServices TestEveryRoleButAttachedIsClassified TestMaxRunsIsPerConsumer \
+	TestProbeStartOwnershipThroughTheBinary TestStreamOwnershipThroughTheBinary
+SHARE_variants-1 := TestALineageDatastoreBehindAMountedDSNIsObserved TestAnUntrustingClientStopsTheCheck \
+	TestArgumentRefusalsNeverReachDocker TestEgressStopsThroughTheBinary TestOutcomeRowsThroughTheBinary \
+	TestSiblingsAndUnusedServicesAreNeverStarted TestTheBuildRouteMovesNoTag TestTheKitchenSinkTargetIsAudited \
+	TestTheLineCounterIsRestoredEveryStart TestXStutterInTwoFilesIsRefusedOnTheFloorBinary
+SHARE_variants-2 := TestABindEditedDuringTheCheckWithholdsEveryVerdict \
+	TestAHalfClosedRequestGetsItsReplyThroughTheRelay TestAResetDatabaseUpstreamIsNamedThroughTheBinary \
+	TestASentinelInEveryInputNeverLeaks TestCommandsWithoutAReportExitByTheirRow TestEachRefusedClassExitsThree \
+	TestEnginePreconditionsRefuseThroughTheBinary TestProvisioningFailuresExitThree TestSharedMountsRenderInTheHeader \
+	TestStorageRefusalsMutateNothing TestStreamOwnershipFailuresExitThree TestTheOrdersHoldOnTheProductionPath
+SHARE_variants-3 := TestAForeignContainerCannotReachTheBusProxy TestAJobCreatesTheStreamOverTheSeedBus \
+	TestAKilledDependencyStopsTheRun TestALateListeningDependencyIsAwaited TestAPostgresKeepingDataInItsVolumeIsRefused \
+	TestAnExternalDatastoreHostRefusesTheCheck TestAnSRVLookupStopsTheCheck TestAnUnusableStateDirectoryRefusesTheCheck \
+	TestBindGuardsThroughTheBinary TestEveryListedRuntimeTrustsTheStub TestEveryReachableRowHasACase \
+	TestTargetExitsThroughTheBinary
+empty :=
+space := $(empty) $(empty)
+comma := ,
+alternation = $(subst $(space),|,$(strip $(1)))
+package_of = $(firstword $(subst -, ,$(1)))
+ACCEPTANCE_CUT := $(sort $(foreach s,$(filter-out rest,$(ACCEPTANCE_SHARDS)),$(call package_of,$(s))))
+ifeq ($(ACCEPTANCE_SHARD),)
+ACCEPTANCE_PKGS := ./internal/acceptance/...
+else ifeq ($(ACCEPTANCE_SHARD),rest)
+ACCEPTANCE_PKGS = $$($(GO) list ./internal/acceptance/... | grep -v $(foreach p,$(ACCEPTANCE_CUT),-e '/$(p)$$'))
+else ifneq ($(filter $(ACCEPTANCE_SHARD),$(ACCEPTANCE_SHARDS)),)
+shard_package := $(call package_of,$(ACCEPTANCE_SHARD))
+shard_listed := $(foreach s,$(filter $(shard_package)-%,$(ACCEPTANCE_SHARDS)),$(SHARE_$(s)))
+ACCEPTANCE_PKGS := ./internal/acceptance/$(shard_package)
+ACCEPTANCE_FLAGS := $(if $(SHARE_$(ACCEPTANCE_SHARD)),-run '^($(call alternation,$(SHARE_$(ACCEPTANCE_SHARD))))$$',\
+	-skip '^($(call alternation,$(shard_listed)))$$')
+else
+$(error ACCEPTANCE_SHARD=$(ACCEPTANCE_SHARD) is none of: $(ACCEPTANCE_SHARDS))
+endif
 TESTGATE := $(GO) run ./tools/testgate
 # The one pin of the unreachable-function check, shared by CI and the local gate; go run leaves go.mod
 # untouched.
@@ -57,9 +102,14 @@ test: ## Race-enabled, shuffled, uncached, with coverage; every outcome counted,
 				$$($(GO) list ./... | grep -v '/internal/acceptance/') || true; \
 		fi; \
 		if [ "$(TEST_SET)" != unit ]; then \
-			$(GO) test -race -shuffle=on -count=1 -p 1 -timeout $(ACCEPTANCE_TIMEOUT) -json $(ACCEPTANCE_PKGS) || true; \
+			$(GO) test -race -shuffle=on -count=1 -p 1 -timeout $(ACCEPTANCE_TIMEOUT) -json $(ACCEPTANCE_FLAGS) \
+				$(ACCEPTANCE_PKGS) || true; \
 		fi; \
 	} | $(TESTGATE) count $(if $(filter unit,$(TEST_SET)),-audited=excluded)
+
+.PHONY: acceptance-shards
+acceptance-shards: ## Print ACCEPTANCE_SHARDS as a JSON array: CI's acceptance matrix
+	@printf '[%s]\n' '$(subst $(space),$(comma),$(foreach s,$(ACCEPTANCE_SHARDS),"$(s)"))'
 
 .PHONY: compose-floor
 compose-floor: ## Install the oldest supported compose plugin as $(DEST)/docker-compose, checksum verified

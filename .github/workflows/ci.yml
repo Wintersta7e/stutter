@@ -123,12 +123,31 @@ jobs:
           path: coverage.out
           if-no-files-found: error
 
-  acceptance:
-    name: Acceptance
+  acceptance-shards:
+    name: Acceptance shards
     runs-on: ubuntu-latest
-    # Twice the suite's measured wall time at four CPUs (75 min 33 s, package by package, 2026-09-25),
+    timeout-minutes: 5
+    # The Makefile owns the shard list; the matrix below reads it, so a shard cannot be left unrun.
+    outputs:
+      shards: ${{ steps.list.outputs.shards }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: list
+        run: echo "shards=$(make -s acceptance-shards)" >> "$GITHUB_OUTPUT"
+
+  acceptance:
+    name: Acceptance (${{ matrix.shard }})
+    needs: acceptance-shards
+    runs-on: ubuntu-latest
+    # Twice the slowest shard's measured wall time at four CPUs (6 min 3 s, variants-1, 2026-10-07),
     # rounded up to a whole minute.
-    timeout-minutes: 152
+    timeout-minutes: 13
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.acceptance-shards.outputs.shards) }}
     # One case drives a database directly as well as through the binary.
     services:
       postgres:
@@ -161,10 +180,12 @@ jobs:
 
       - name: Whole checks through the audited binary
         # Every toy check here runs the product binary against the engine, audited; the counter fails
-        # any skip and requires audited invocations.
+        # any skip and requires audited invocations, in every shard.
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
           make tree-snapshot TREE="$RUNNER_TEMP/tree"
-          make test TEST_SET=acceptance
+          make test TEST_SET=acceptance ACCEPTANCE_SHARD="$SHARD"
           make tree-check TREE="$RUNNER_TEMP/tree"
 
   flake:
