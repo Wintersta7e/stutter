@@ -3,7 +3,6 @@
 
 # Agent control surface.
 CLAUDE.md
-.serena/
 
 # Recorded traffic is personal data under SPEC-REDACTION.md. NEVER commit a corpus.
 /corpus/
