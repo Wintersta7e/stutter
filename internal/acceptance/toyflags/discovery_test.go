@@ -29,7 +29,7 @@ func kept(t *testing.T, project audit.Project, overlays []string, extra ...strin
 		Args: project.Args("check", overlays, append(extra, "--keep")...),
 	})
 
-	store := readStore(t, filepath.Join(r.PrivateDir, "bus", "store"))
+	store := readStore(t, liveStore(t, filepath.Join(r.PrivateDir, "bus", "store")))
 
 	cleaned := audit.Run(t, audit.Invocation{
 		Args: []string{"clean", "--check", r.CheckID}, StateDir: r.StateDir,
@@ -40,6 +40,32 @@ func kept(t *testing.T, project audit.Project, overlays []string, extra ...strin
 	}
 
 	return r, store
+}
+
+// liveStore is the one directory inside a kept store directory that the bus last ran from. The bus
+// runs from a "boot-<N>" directory inside the store it was opened on and moves a stopped one aside
+// before the next run, so a check's many restores leave exactly one: a second is a retired store left
+// behind, disk that grows with every run.
+func liveStore(t *testing.T, dir string) string {
+	t.Helper()
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read the kept store %s: %v", dir, err)
+	}
+
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+
+	if len(entries) != 1 || !entries[0].IsDir() || !strings.HasPrefix(names[0], "boot-") {
+		t.Fatalf("the kept store %s holds %v, want exactly one boot-<N> directory", dir, names)
+	}
+
+	t.Logf("the kept store holds %v", names)
+
+	return filepath.Join(dir, names[0])
 }
 
 // storeRead is what a kept bus store held.

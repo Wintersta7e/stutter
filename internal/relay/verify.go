@@ -96,7 +96,7 @@ func (s system) resolveTarget(ctx context.Context, target string) (netip.Addr, e
 // probe dials the verification listener, sends a probe and requires the magic back, all before ctx's
 // deadline.
 func probe(ctx context.Context, address netip.AddrPort, token Token) error {
-	conn, err := dialRefused(ctx, address)
+	conn, err := dialRefused(ctx, ctx, address)
 	if err != nil {
 		return describe(err)
 	}
@@ -125,12 +125,13 @@ func probe(ctx context.Context, address netip.AddrPort, token Token) error {
 	return nil
 }
 
-// dialRefused dials address, and dials again while it is refused, until ctx ends. The host opens its
+// dialRefused dials address, and dials again while it is refused, until retry ends. The host opens its
 // verification listener just before the verifier starts, and its seed bus listener just before that
 // relay starts; a listener that new is refused for a while through the engine's host alias: measured
 // on Docker Desktop, 0.73 to 0.82 s until WSL's localhost forwarding notices it. Any other failure, or
-// the deadline, ends the dial.
-func dialRefused(ctx context.Context, address netip.AddrPort) (net.Conn, error) {
+// ctx ending, ends the dial. Every attempt runs under ctx: retry bounds only dialling again after a
+// refusal, never a connect in progress, which a host under load completes late.
+func dialRefused(ctx, retry context.Context, address netip.AddrPort) (net.Conn, error) {
 	var dialer net.Dialer
 
 	for {
@@ -140,7 +141,7 @@ func dialRefused(ctx context.Context, address netip.AddrPort) (net.Conn, error) 
 		}
 
 		select {
-		case <-ctx.Done():
+		case <-retry.Done():
 			return nil, err //nolint:wrapcheck // as above: the last refusal is the cause.
 		case <-time.After(refusedRetry):
 		}

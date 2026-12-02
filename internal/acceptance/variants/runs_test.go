@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -165,26 +166,45 @@ func TestWholeCheckOutcomesAggregate(t *testing.T) {
 	project := audit.Fixture(t)
 	docker := dockertest.Require(t).Docker(t)
 
+	var targets atomic.Int32
+
+	// Consumer checks run in name order, so the second target start is the idempotent consumer's second
+	// clean run. The line server restored for that run dies just before its target starts, while nothing
+	// replaces it: the run ends on a dead dependency. A run line comes only after a run has ended and the
+	// next restore replaces every dependency, so a kill timed by one changes nothing.
 	r := audit.Run(t, audit.Invocation{
 		Project: &project, Expect: audit.Provisions,
 		Args: project.Args("check", nil, consumerFlag, plantedConsumer, consumerFlag, idempotentConsumer),
-		Actions: []audit.Action{{After: "consumer=idempotent run=clean", Do: func(stderr string) {
-			checkID, _, err := identity.CheckStart(stderr)
-			if err != nil {
+		BeforeStart: func(id string) {
+			labels := labelsOf(t, docker, id)
+			if labels[rules.LabelKind] != string(rules.KindTarget) || targets.Add(1) != 2 {
 				return
 			}
 
-			docker.OwnCheck(t, checkID)
+			check := labels[rules.LabelCheck]
+			docker.OwnCheck(t, check)
 
-			for _, id := range containersOf(t, docker, checkID, rules.KindRestore, lineService) {
-				docker.Kill(t, id)
+			for _, restore := range containersOf(t, docker, check, rules.KindRestore, lineService) {
+				docker.Kill(t, restore)
 			}
-		}}},
+		},
 	})
 	id := read(t, r)
 
 	if r.ExitCode != report.ExitFail || id.Buckets[report.BucketFail] == 0 {
 		t.Errorf("a FAIL beside another consumer's setup error exits %d, want 1", r.ExitCode)
+	}
+
+	var bucket report.Bucket
+
+	for _, consumer := range id.Consumers {
+		if consumer.Name == idempotentConsumer {
+			bucket = consumer.Bucket
+		}
+	}
+
+	if bucket != report.BucketSetup {
+		t.Errorf("the consumer whose dependency was killed is %q, want %q", bucket, report.BucketSetup)
 	}
 }
 
