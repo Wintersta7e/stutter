@@ -15,6 +15,7 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -807,9 +808,10 @@ func TestAHalfClosedRequestGetsItsReplyThroughTheRelay(t *testing.T) {
 	}
 }
 
-// Postgres's own values these tests use: its port, the SSLRequest code, and the answer of a server
-// that accepts encryption.
+// Postgres's own values these tests use: its image, its port, the SSLRequest code, and the answer of a
+// server that accepts encryption.
 const (
+	postgresImage   = "postgres:18-alpine"
 	postgresPort    = 5432
 	sslRequestCode  = 80877103
 	sslRequestBytes = 8
@@ -953,4 +955,154 @@ func TestPostgresTLSThroughTheBinary(t *testing.T) {
 		})
 		exitNaming(t, r, report.ExitSetupError, "db", "sslmode")
 	})
+}
+
+// lineagelessPostgres imports the Postgres image's filesystem as an image keeping none of its
+// configuration — no PG_MAJOR or PG_VERSION, an entrypoint whose first word is not postgres — so only
+// the handshake can tell that it serves Postgres. It returns the image's reference.
+func lineagelessPostgres(t *testing.T, docker *dockertest.Docker) string {
+	t.Helper()
+
+	archive, err := os.CreateTemp(t.TempDir(), "postgres-*.tar")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = archive.Close() }()
+
+	docker.Export(t, docker.Create(t, dockertest.CreateSpec{Image: postgresImage}), archive)
+
+	if _, err = archive.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+
+	ref := "toy.invalid/datastore:" + strings.ToLower(rand.Text())
+	docker.Import(t, archive, ref, []string{
+		"ENV PGDATA=/var/lib/postgresql/data", `ENTRYPOINT ["docker-entrypoint.sh", "postgres"]`, "EXPOSE 5432",
+	})
+
+	return ref
+}
+
+// classified is a verifier's life as the recorder saw it: its create and its removal.
+type classified struct {
+	create, remove dockertest.Call
+}
+
+// verifierOf finds service's verifier among the recorded calls; ok is false when there was none, or it
+// was never removed.
+func verifierOf(r audit.Result, service string) (classified, bool) {
+	var found classified
+
+	ins := r.Recorder.InspectsOf(string(rules.KindVerifier), dockertest.PhaseCreate)
+	at := slices.IndexFunc(ins, func(in dockertest.Inspect) bool { return serviceOf(in) == service })
+
+	if at < 0 {
+		return found, false
+	}
+
+	for _, c := range r.Recorder.Calls() {
+		switch {
+		case c.Seq == ins[at].Seq:
+			found.create = c
+		case c.Method == http.MethodDelete && strings.Contains(c.Path, ins[at].ID):
+			found.remove = c
+		default:
+		}
+	}
+
+	return found, found.create.Seq != 0 && found.remove.Seq != 0
+}
+
+func TestAPromotedEndpointIsObservedAsPostgres(t *testing.T) {
+	t.Parallel()
+
+	// The startup limit bounds the handshake; an unserved port spends all of it.
+	const (
+		startup = 20 * time.Second
+		unused  = "7001"
+	)
+
+	project := audit.Fixture(t)
+	image := lineagelessPostgres(t, dockertest.Require(t).Docker(t))
+	project.Write(t, "secrets/dsn", "postgres://toy:toy@db:5432/toy?sslmode=disable\n")
+	path := project.Write(t, "variants/promoted.yaml", "services:\n  db:\n    image: "+image+"\n"+
+		"    expose: [\""+unused+"\"]\n  app:\n    environment:\n"+
+		"      DATABASE_URL: \"\"\n      DATABASE_URL_FILE: /run/dsn/dsn\n    volumes:\n      - ./secrets:/run/dsn\n")
+
+	r := audit.Run(t, audit.Invocation{
+		Project: &project, Expect: audit.Provisions, Env: map[string]string{"TOY_DB_PASSWORD": "toy"},
+		Args: project.Args("check", []string{path}, append(planted(), "--startup", startup.String())...),
+	})
+
+	verifier, ok := verifierOf(r, "db")
+	if !ok {
+		t.Fatalf("no verifier of db was created and removed\nstdout:\n%s\nstderr:\n%s", r.Stdout, r.Stderr)
+	}
+
+	took := verifier.remove.At.Sub(verifier.create.At)
+	calls := r.Recorder.Calls()
+	seed := 0
+
+	isSeed := func(c dockertest.Call) bool { return c.Kind == string(rules.KindSeed) }
+	if at := slices.IndexFunc(calls, isSeed); at >= 0 {
+		seed = calls[at].Seq
+	}
+
+	t.Logf("db verifier: created at call %d, removed at call %d after %v (startup limit %v); first seed create %d",
+		verifier.create.Seq, verifier.remove.Seq, took, startup, seed)
+
+	if seed == 0 || verifier.remove.Seq > seed {
+		t.Errorf("the verifier was removed at call %d, the first seed created at call %d", verifier.remove.Seq, seed)
+	}
+
+	// An unserved port answers none only at the limit: an answer before two thirds of it is one the
+	// handshake did not wait out, and one past it by more than a second is a limit not applied.
+	if took < startup*2/3 || took > startup+time.Second {
+		t.Errorf("the verifier lived %v, want the %v startup limit within a second", took, startup)
+	}
+
+	promotedRows(t, r, unused)
+}
+
+// promotedRows checks the report: the endpoint promoted, the unserved port reported, the effects SQL.
+func promotedRows(t *testing.T, r audit.Result, unused string) {
+	t.Helper()
+
+	id := read(t, r)
+	seeds := strings.Join(rowWith(id, "promoted to Postgres"), "\n")
+
+	t.Logf("seed row:\n%s", seeds)
+
+	for _, want := range []string{"promoted to Postgres 5432", "not listening " + unused} {
+		if !strings.Contains(seeds, want) {
+			t.Errorf("the seed row does not say %q:\n%s", want, r.Stdout)
+		}
+	}
+
+	kinds := effectKinds(r.Stdout)
+	if r.ExitCode != report.ExitFail || kinds[effect.KindPostgres] == 0 || kinds[effect.KindOpaque] > 0 {
+		t.Errorf("exit %d, effect kinds %v: want the planted consumer's FAIL reported in %s effects, none %s"+
+			"\nstdout:\n%s", r.ExitCode, kinds, effect.KindPostgres, effect.KindOpaque, r.Stdout)
+	}
+}
+
+// effectKinds counts the kinds of the effects a report prints beneath its findings. Only an effect
+// line is read: the report's other text may name a kind, as the host-alias disclosure names opaque.
+func effectKinds(stdout string) map[effect.Kind]int {
+	// The labels the report puts before an effect; the clean run's summary line reads "Clean run:".
+	const clean, mutated = "clean", "mutated"
+
+	kinds := map[effect.Kind]int{}
+
+	for text := range strings.Lines(stdout) {
+		label, rendered, ok := strings.Cut(text, " run: ")
+		label = strings.TrimSpace(label)
+
+		if fields := strings.Fields(rendered); ok && (label == clean || label == mutated) && len(fields) > 0 {
+			kinds[effect.Kind(fields[0])]++
+		}
+	}
+
+	return kinds
 }
