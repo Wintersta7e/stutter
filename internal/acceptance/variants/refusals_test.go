@@ -7,11 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Wintersta7e/stutter/internal/acceptance/audit"
 	"github.com/Wintersta7e/stutter/internal/dockertest"
 	"github.com/Wintersta7e/stutter/internal/provision/rules"
+	"github.com/Wintersta7e/stutter/internal/report"
 )
 
 // refusal is one compose overlay a check refuses before it changes anything, and what the refusal must
@@ -648,4 +650,59 @@ func TestCommandsWithoutAReportExitByTheirRow(t *testing.T) {
 	t.Parallel()
 
 	runCases(t, commandCases())
+}
+
+// cgoCase runs the toy with the build made with cgo on: the relay is this same binary inside a
+// container holding nothing else, so a dynamically linked one is refused before anything is created.
+func cgoCase() Case {
+	return Case{Name: "cgo-build", Rows: []string{"E5"}, Run: func(t *testing.T) {
+		t.Helper()
+
+		project := audit.Fixture(t)
+		r := audit.Run(t, audit.Invocation{
+			Project: &project, Cgo: true, Expect: audit.NoMutation, Args: project.Args("check", nil, planted()...),
+		})
+		exitNaming(t, r, 3, "CGO_ENABLED=0")
+	}}
+}
+
+func TestACgoBuildIsRefusedBeforeAnyResource(t *testing.T) {
+	t.Parallel()
+
+	runCases(t, []Case{cgoCase()})
+
+	// The static build of the same tree runs the same check and creates its networks, read back from
+	// the engine while its first container starts.
+	t.Run("static-build", func(t *testing.T) {
+		t.Parallel()
+
+		project := audit.Fixture(t)
+		docker := dockertest.Require(t).Docker(t)
+
+		var networks atomic.Int64
+
+		r := audit.Run(t, audit.Invocation{
+			Project: &project, Expect: audit.Provisions, Args: project.Args("check", nil, planted()...),
+			BeforeStart: func(id string) {
+				if networks.Load() != 0 {
+					return
+				}
+
+				if check := labelsOf(t, docker, id)[rules.LabelCheck]; check != "" {
+					networks.CompareAndSwap(0, int64(len(docker.Listing(t, rules.LabelCheck+"="+check).Networks)))
+				}
+			},
+		})
+
+		t.Logf("static build: networks of the check at its first start=%d", networks.Load())
+
+		if networks.Load() == 0 {
+			t.Error("the static build's check created no network")
+		}
+
+		if r.ExitCode != report.ExitFail || strings.Contains(r.Stdout+r.Stderr, "CGO_ENABLED=0") {
+			t.Errorf("exit %d, want the planted consumer's FAIL with no cgo refusal\nstdout:\n%s\nstderr:\n%s",
+				r.ExitCode, r.Stdout, r.Stderr)
+		}
+	})
 }

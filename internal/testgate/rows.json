@@ -4,7 +4,7 @@
   {"id": "E2", "reachable": true},
   {"id": "E3", "reachable": true},
   {"id": "E4", "reachable": true},
-  {"id": "E5", "reachable": false, "reason": "needs a relay that fails qualification: a dynamic stutter build, which the one build recipe never makes for the suite"},
+  {"id": "E5", "reachable": true},
   {"id": "E6", "reachable": true},
   {"id": "E7", "reachable": true},
   {"id": "E8", "reachable": true},
