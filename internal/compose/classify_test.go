@@ -211,7 +211,8 @@ func TestADeclaredOpaquePortAnsweringPostgresIsNotPromoted(t *testing.T) {
 		t.Fatalf("Parse: %v", err)
 	}
 
-	if got := classify(t, model, nil, nil).Candidates(); !reflect.DeepEqual(got, map[string][]uint16{storeService: {5433}}) {
+	want := map[string][]uint16{storeService: {5433}}
+	if got := classify(t, model, nil, nil).Candidates(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Candidates = %v, want store's declared-opaque 5433 asked", got)
 	}
 
