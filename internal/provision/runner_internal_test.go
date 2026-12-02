@@ -262,7 +262,7 @@ func TestCancellingAComposeCallKillsItsWholeGroup(t *testing.T) {
 	}
 
 	cancel()
-	<-done
+	t.Logf("the compose call ended: %v", <-done)
 	awaitGone(t, "after cancel", pids)
 }
 
@@ -284,7 +284,7 @@ func TestAParentDeathSignalTakesTheWholeComposeGroup(t *testing.T) {
 		t.Fatalf("signal the direct child %d: %v", leader, err)
 	}
 
-	<-done
+	t.Logf("the compose call ended: %v", <-done)
 	awaitGone(t, "after the parent-death signal", pids)
 }
 

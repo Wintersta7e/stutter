@@ -76,6 +76,19 @@ linters:
         # Package comments are enforced by revive's package-comments rule already.
         - name: max-public-structs
           disabled: true
+        # golines wraps a long `if v := f(...); cond` across lines, which this rule then rejects.
+        # Satisfying it hoists the variable into the enclosing scope, the opposite of why noinlineerr
+        # is disabled: hoisting all 73 sites made govet's shadow check report 13 shadowed err reads.
+        - name: multiline-if-init
+          disabled: true
+        # The same writes errcheck already lets go through the std-error-handling preset: a
+        # strings.Builder or bytes.Buffer write never fails, PipeWriter.CloseWithError always returns
+        # nil, and a failed print to the terminal has nowhere left to be reported.
+        - name: unhandled-error
+          arguments:
+            - fmt\.F?[Pp]rint(f|ln)?
+            - (strings\.Builder|bytes\.Buffer)\.Write(Byte|Rune|String)?
+            - io\.PipeWriter\.CloseWithError
     tagliatelle:
       case:
         rules:

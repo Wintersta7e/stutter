@@ -107,7 +107,7 @@ func forward(conn net.Conn, upstream string) {
 	go pipe(conn, up, done)
 
 	// Either side ending ends the connection; how it ended is not the decoy's business.
-	<-done
+	<-done //nolint:errcheck // how the connection ended is not the decoy's business, as above.
 }
 
 // pipe copies src to dst and reports how the copy ended.
