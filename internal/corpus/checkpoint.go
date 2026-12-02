@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -77,7 +78,7 @@ func (c *Corpus) Checkpoint(ctx context.Context, dir string) (Checkpoint, error)
 	}
 
 	err := c.restart(ctx, func() error {
-		if err := finishDeletions(c.dir); err != nil {
+		if err := finishDeletions(c.live); err != nil {
 			return err
 		}
 
@@ -85,7 +86,7 @@ func (c *Corpus) Checkpoint(ctx context.Context, dir string) (Checkpoint, error)
 			return fmt.Errorf("create the checkpoint directory: %w", err)
 		}
 
-		if err := os.CopyFS(dir, os.DirFS(c.dir)); err != nil {
+		if err := os.CopyFS(dir, os.DirFS(c.live)); err != nil {
 			return fmt.Errorf("copy the store into %s: %w", dir, err)
 		}
 
@@ -112,15 +113,15 @@ func (c *Corpus) Restore(ctx context.Context, checkpoint Checkpoint) error {
 	}
 
 	return c.restart(ctx, func() error {
-		if err := os.RemoveAll(c.dir); err != nil {
+		if err := os.RemoveAll(c.live); err != nil {
 			return fmt.Errorf("remove the store: %w", err)
 		}
 
-		if err := os.Mkdir(c.dir, storeMode); err != nil {
+		if err := os.Mkdir(c.live, storeMode); err != nil {
 			return fmt.Errorf("recreate the store: %w", err)
 		}
 
-		if err := os.CopyFS(c.dir, os.DirFS(checkpoint.dir)); err != nil {
+		if err := os.CopyFS(c.live, os.DirFS(checkpoint.dir)); err != nil {
 			return fmt.Errorf("copy %s into the store: %w", checkpoint.dir, err)
 		}
 
@@ -292,7 +293,9 @@ func (c *Corpus) memoryConsumers(ctx context.Context, name string) ([]string, er
 func (c *Corpus) restart(ctx context.Context, replace func() error) error {
 	client, monitor := c.ports()
 
-	c.stop()
+	if err := c.stop(); err != nil {
+		return fmt.Errorf("%w: %w", ErrCheckpoint, err)
+	}
 
 	if err := replace(); err != nil {
 		return fmt.Errorf("%w: %w", ErrCheckpoint, err)
@@ -308,7 +311,9 @@ func (c *Corpus) restart(ctx context.Context, replace func() error) error {
 			return nil
 		}
 
-		c.stop()
+		if err := c.stop(); err != nil {
+			return fmt.Errorf("%w: %w", ErrCheckpoint, err)
+		}
 	}
 
 	return fmt.Errorf("%w: %w (client %d, monitoring %d)", ErrCheckpoint, errStalePort, client, monitor)
@@ -325,11 +330,41 @@ func (c *Corpus) ports() (int, uint16) {
 	return client, c.MonitorAddr().Port()
 }
 
-// stop closes Stutter's connection and shuts the server down, waiting for JetStream's final flush.
-func (c *Corpus) stop() {
+// stop closes Stutter's connection, shuts the server down, waiting for JetStream's final flush, and
+// retires the directory the server ran from.
+func (c *Corpus) stop() error {
 	if c.conn != nil {
 		c.conn.Close()
 	}
 
 	shutdown(c.server)
+
+	return c.retire()
+}
+
+// retire moves the stopped server's store to a name no server has run from, and the bus runs on from
+// there.
+//
+// The server writes a consumer's state from a goroutine that shutting down does not wait for: the
+// consumer's store waits for it only while the state is marked dirty, and the goroutine clears that
+// mark before it writes. The write goes by path. At the old path it would land in the store a restore
+// just copied in, or in one being removed; after the move it finds no directory. One already under way
+// can leave only its temporary file behind.
+func (c *Corpus) retire() error {
+	next := c.fresh()
+
+	if err := os.Rename(c.live, next); err != nil {
+		return fmt.Errorf("move the stopped bus store aside: %w", err)
+	}
+
+	c.live = next
+
+	return nil
+}
+
+// fresh names a store directory inside dir that no server has run from.
+func (c *Corpus) fresh() string {
+	c.boots++
+
+	return filepath.Join(c.dir, liveName+strconv.Itoa(c.boots))
 }

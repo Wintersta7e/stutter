@@ -39,6 +39,8 @@ const (
 	loopback = "127.0.0.1"
 	// storeName is the store's directory inside the one a Go caller hands Start.
 	storeName = "store"
+	// liveName prefixes the numbered directory inside the store that the server runs from.
+	liveName = "boot-"
 	// storeMode keeps the store readable by this user alone: it holds the corpus.
 	storeMode = 0o700
 )
@@ -84,9 +86,13 @@ type Corpus struct {
 	server *server.Server
 	conn   *nats.Conn
 	stream jetstream.JetStream
-	// dir is the JetStream store directory the server runs from.
-	dir   string
+	// dir holds the store: the server runs from live, a directory inside it.
+	dir string
+	// live is the JetStream store directory the server runs from. Every stop moves it to a name no
+	// server has run from (retire); boots counts those names.
+	live  string
 	topic Topic
+	boots int
 	// checkpointed is set by the first checkpoint, after which Clear is refused.
 	checkpointed bool
 }
@@ -102,7 +108,7 @@ func (c *Corpus) Topic() Topic {
 // looking before anything makes it. Every stream-scoped method still names the bound stream from the
 // first call, so no caller carries a second copy of the name that could disagree with this one.
 //
-// dir IS the store: absent, it is created (its parent must exist); present, it must be an empty
+// dir holds the store: absent, it is created (its parent must exist); present, it must be an empty
 // directory, because a store is never reused. The caller owns the returned Corpus and must Close it.
 func Open(ctx context.Context, dir, stream string) (*Corpus, error) {
 	if err := claimStoreDir(dir); err != nil {
@@ -110,6 +116,12 @@ func Open(ctx context.Context, dir, stream string) (*Corpus, error) {
 	}
 
 	corpus := &Corpus{dir: dir, topic: Topic{Stream: stream}}
+	corpus.live = corpus.fresh()
+
+	if err := os.Mkdir(corpus.live, storeMode); err != nil {
+		return nil, fmt.Errorf("create the bus store: %w", err)
+	}
+
 	if err := corpus.boot(ctx); err != nil {
 		return nil, err
 	}
@@ -181,7 +193,7 @@ func (c *Corpus) MonitorAddr() netip.AddrPort {
 	return netip.AddrPortFrom(port.Addr().Unmap(), port.Port())
 }
 
-// StoreDir is the JetStream store directory the server runs from.
+// StoreDir is the directory holding the bus store, the one Open was given.
 func (c *Corpus) StoreDir() string {
 	return c.dir
 }
@@ -241,9 +253,11 @@ func (c *Corpus) Replay(ctx context.Context, name string, opts ConsumerOptions) 
 
 // Close shuts down the embedded server.
 //
-// Shutdown must be followed by WaitForShutdown or JetStream's final flush can truncate.
+// Shutdown must be followed by WaitForShutdown or JetStream's final flush can truncate. The store is
+// left inside StoreDir, under a name the stopped server never wrote through.
 func (c *Corpus) Close() {
-	c.stop()
+	//nolint:errcheck // Close has no caller to tell; a store that could not be moved stays where it ran.
+	_ = c.stop()
 }
 
 // options is the embedded server's one configuration.
@@ -269,7 +283,7 @@ func options(dir string) *server.Options {
 // boot starts the server from the store directory and connects to it: every start of the bus, first
 // or restarted, goes through here.
 func (c *Corpus) boot(ctx context.Context) error {
-	natsServer, err := server.NewServer(options(c.dir))
+	natsServer, err := server.NewServer(options(c.live))
 	if err != nil {
 		return fmt.Errorf("create embedded nats server: %w", err)
 	}

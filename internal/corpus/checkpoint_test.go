@@ -132,7 +132,7 @@ func TestACheckpointHoldsNothingTheBusWasStillDeleting(t *testing.T) {
 	}
 
 	for _, dir := range deleting {
-		planted := filepath.Join(store.StoreDir(), dir, "msgs")
+		planted := filepath.Join(liveDir(t, store), dir, "msgs")
 		if err := os.MkdirAll(planted, 0o700); err != nil {
 			t.Fatalf("MkdirAll() error = %v", err)
 		}
