@@ -1,7 +1,21 @@
 package variants_test
 
 import (
+	"bytes"
+	"cmp"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/binary"
 	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +28,7 @@ import (
 	"github.com/Wintersta7e/stutter/internal/acceptance/audit"
 	"github.com/Wintersta7e/stutter/internal/acceptance/identity"
 	"github.com/Wintersta7e/stutter/internal/dockertest"
+	"github.com/Wintersta7e/stutter/internal/effect"
 	"github.com/Wintersta7e/stutter/internal/harness"
 	"github.com/Wintersta7e/stutter/internal/provision/rules"
 	"github.com/Wintersta7e/stutter/internal/report"
@@ -791,4 +806,303 @@ func TestAHalfClosedRequestGetsItsReplyThroughTheRelay(t *testing.T) {
 	default:
 		t.Errorf("exit %d with no host mode rendered: the check never reached its topology\n%s", r.ExitCode, r.Stdout)
 	}
+}
+
+// Postgres's own values these tests use: its image, its port, the SSLRequest code, and the answer of a
+// server that accepts encryption.
+const (
+	postgresImage   = "postgres:18-alpine"
+	postgresPort    = 5432
+	sslRequestCode  = 80877103
+	sslRequestBytes = 8
+	acceptsTLS      = 'S'
+	dialLimit       = 5 * time.Second
+)
+
+// tlsEntrypoint gives the server the certificate the test wrote, owned as Postgres demands of a key,
+// and starts it with TLS on.
+const tlsEntrypoint = "install -o postgres -g postgres -m 0600 /tls/server.key /tmp/server.key && " +
+	"install -o postgres -g postgres -m 0644 /tls/server.crt /tmp/server.crt && " +
+	"exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/server.crt -c ssl_key_file=/tmp/server.key"
+
+// tlsVariant is a toy copy whose database serves TLS, with a self-signed certificate, and whose target
+// connects with sslmode — the client's default when empty.
+func tlsVariant(t *testing.T, sslmode string) (audit.Project, string) {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	template := x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "db"}, DNSNames: []string{"db"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+
+	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	private, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dsn := "postgres://toy:${TOY_DB_PASSWORD:-toy}@db:5432/toy"
+	if sslmode != "" {
+		dsn += "?sslmode=" + sslmode
+	}
+
+	project, path := overlay(t, "tls-"+cmp.Or(sslmode, "default"), "services:\n  db:\n"+
+		"    entrypoint: [\"sh\", \"-c\", \""+tlsEntrypoint+"\"]\n    volumes:\n      - ./tls:/tls:ro\n"+
+		"  app:\n    environment:\n      DATABASE_URL: "+dsn+"\n")
+	project.Write(t, "tls/server.crt", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})))
+	project.Write(t, "tls/server.key", string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: private})))
+
+	return project, path
+}
+
+// sslAnswer sends addr Postgres's SSLRequest directly and returns the one byte it answers.
+func sslAnswer(t *testing.T, addr string) (byte, error) {
+	t.Helper()
+
+	conn, err := (&net.Dialer{Timeout: dialLimit}).DialContext(t.Context(), "tcp", addr)
+	if err != nil {
+		return 0, fmt.Errorf("dial %s: %w", addr, err)
+	}
+
+	defer func() { _ = conn.Close() }()
+
+	if err = conn.SetDeadline(time.Now().Add(dialLimit)); err != nil {
+		return 0, fmt.Errorf("deadline: %w", err)
+	}
+
+	request := binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, sslRequestBytes), sslRequestCode)
+	if _, err = conn.Write(request); err != nil {
+		return 0, fmt.Errorf("send the SSLRequest: %w", err)
+	}
+
+	answer := make([]byte, 1)
+	if _, err = io.ReadFull(conn, answer); err != nil {
+		return 0, fmt.Errorf("read the answer: %w", err)
+	}
+
+	return answer[0], nil
+}
+
+func TestPostgresTLSThroughTheBinary(t *testing.T) {
+	t.Parallel()
+
+	t.Run("default-client", func(t *testing.T) {
+		t.Parallel()
+
+		project, path := tlsVariant(t, "")
+		docker := dockertest.Require(t).Docker(t)
+
+		var (
+			mu      sync.Mutex
+			answers []byte
+		)
+
+		// Before every start the restored database is asked directly: it must offer TLS, or the variant
+		// proves nothing about a proxy that never lets the request through.
+		r := audit.Run(t, audit.Invocation{
+			Project: &project, Expect: audit.Provisions, Args: project.Args("check", []string{path}, planted()...),
+			BeforeStart: func(id string) {
+				labels := labelsOf(t, docker, id)
+				if labels[rules.LabelKind] != string(rules.KindTarget) {
+					return
+				}
+
+				for _, restore := range containersOf(t, docker, labels[rules.LabelCheck], rules.KindRestore, "db") {
+					answer, err := sslAnswer(t, docker.Port(t, restore, postgresPort).String())
+					if err != nil {
+						t.Errorf("ask the restored database: %v", err)
+
+						continue
+					}
+
+					mu.Lock()
+
+					answers = append(answers, answer)
+
+					mu.Unlock()
+				}
+			},
+		})
+
+		t.Logf("SSLRequest answers of the restored database before each start=%q", answers)
+
+		if len(answers) == 0 || bytes.Count(answers, []byte{acceptsTLS}) != len(answers) {
+			t.Errorf("the restored database answered %q, want %q before every start", answers, acceptsTLS)
+		}
+
+		if r.ExitCode != report.ExitFail || !strings.Contains(r.Stdout, string(effect.KindPostgres)) {
+			t.Errorf("exit %d, want the planted consumer's FAIL reporting %s effects\nstdout:\n%s\nstderr:\n%s",
+				r.ExitCode, effect.KindPostgres, r.Stdout, r.Stderr)
+		}
+	})
+
+	t.Run("require-client", func(t *testing.T) {
+		t.Parallel()
+
+		project, path := tlsVariant(t, "require")
+		r := audit.Run(t, audit.Invocation{
+			Project: &project, Expect: audit.Provisions, Args: project.Args("check", []string{path}, planted()...),
+		})
+		exitNaming(t, r, report.ExitSetupError, "db", "sslmode")
+	})
+}
+
+// lineagelessPostgres imports the Postgres image's filesystem as an image keeping none of its
+// configuration — no PG_MAJOR or PG_VERSION, an entrypoint whose first word is not postgres — so only
+// the handshake can tell that it serves Postgres. It returns the image's reference.
+func lineagelessPostgres(t *testing.T, docker *dockertest.Docker) string {
+	t.Helper()
+
+	archive, err := os.CreateTemp(t.TempDir(), "postgres-*.tar")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = archive.Close() }()
+
+	docker.Export(t, docker.Create(t, dockertest.CreateSpec{Image: postgresImage}), archive)
+
+	if _, err = archive.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+
+	ref := "toy.invalid/datastore:" + strings.ToLower(rand.Text())
+	docker.Import(t, archive, ref, []string{
+		"ENV PGDATA=/var/lib/postgresql/data", `ENTRYPOINT ["docker-entrypoint.sh", "postgres"]`, "EXPOSE 5432",
+	})
+
+	return ref
+}
+
+// classified is a verifier's life as the recorder saw it: its create and its removal.
+type classified struct {
+	create, remove dockertest.Call
+}
+
+// verifierOf finds service's verifier among the recorded calls; ok is false when there was none, or it
+// was never removed.
+func verifierOf(r audit.Result, service string) (classified, bool) {
+	var found classified
+
+	ins := r.Recorder.InspectsOf(string(rules.KindVerifier), dockertest.PhaseCreate)
+	at := slices.IndexFunc(ins, func(in dockertest.Inspect) bool { return serviceOf(in) == service })
+
+	if at < 0 {
+		return found, false
+	}
+
+	for _, c := range r.Recorder.Calls() {
+		switch {
+		case c.Seq == ins[at].Seq:
+			found.create = c
+		case c.Method == http.MethodDelete && strings.Contains(c.Path, ins[at].ID):
+			found.remove = c
+		default:
+		}
+	}
+
+	return found, found.create.Seq != 0 && found.remove.Seq != 0
+}
+
+func TestAPromotedEndpointIsObservedAsPostgres(t *testing.T) {
+	t.Parallel()
+
+	// The startup limit bounds the handshake; an unserved port spends all of it.
+	const (
+		startup = 20 * time.Second
+		unused  = "7001"
+	)
+
+	project := audit.Fixture(t)
+	image := lineagelessPostgres(t, dockertest.Require(t).Docker(t))
+	project.Write(t, "secrets/dsn", "postgres://toy:toy@db:5432/toy?sslmode=disable\n")
+	path := project.Write(t, "variants/promoted.yaml", "services:\n  db:\n    image: "+image+"\n"+
+		"    expose: [\""+unused+"\"]\n  app:\n    environment:\n"+
+		"      DATABASE_URL: \"\"\n      DATABASE_URL_FILE: /run/dsn/dsn\n    volumes:\n      - ./secrets:/run/dsn\n")
+
+	r := audit.Run(t, audit.Invocation{
+		Project: &project, Expect: audit.Provisions, Env: map[string]string{"TOY_DB_PASSWORD": "toy"},
+		Args: project.Args("check", []string{path}, append(planted(), "--startup", startup.String())...),
+	})
+
+	verifier, ok := verifierOf(r, "db")
+	if !ok {
+		t.Fatalf("no verifier of db was created and removed\nstdout:\n%s\nstderr:\n%s", r.Stdout, r.Stderr)
+	}
+
+	took := verifier.remove.At.Sub(verifier.create.At)
+	calls := r.Recorder.Calls()
+	seed := 0
+
+	isSeed := func(c dockertest.Call) bool { return c.Kind == string(rules.KindSeed) }
+	if at := slices.IndexFunc(calls, isSeed); at >= 0 {
+		seed = calls[at].Seq
+	}
+
+	t.Logf("db verifier: created at call %d, removed at call %d after %v (startup limit %v); first seed create %d",
+		verifier.create.Seq, verifier.remove.Seq, took, startup, seed)
+
+	if seed == 0 || verifier.remove.Seq > seed {
+		t.Errorf("the verifier was removed at call %d, the first seed created at call %d", verifier.remove.Seq, seed)
+	}
+
+	// An unserved port answers none only at the limit: an answer before two thirds of it is one the
+	// handshake did not wait out, and one past it by more than a second is a limit not applied.
+	if took < startup*2/3 || took > startup+time.Second {
+		t.Errorf("the verifier lived %v, want the %v startup limit within a second", took, startup)
+	}
+
+	promotedRows(t, r, unused)
+}
+
+// promotedRows checks the report: the endpoint promoted, the unserved port reported, the effects SQL.
+func promotedRows(t *testing.T, r audit.Result, unused string) {
+	t.Helper()
+
+	id := read(t, r)
+	seeds := strings.Join(rowWith(id, "promoted to Postgres"), "\n")
+
+	t.Logf("seed row:\n%s", seeds)
+
+	for _, want := range []string{"promoted to Postgres 5432", "not listening " + unused} {
+		if !strings.Contains(seeds, want) {
+			t.Errorf("the seed row does not say %q:\n%s", want, r.Stdout)
+		}
+	}
+
+	kinds := effectKinds(r.Stdout)
+	if r.ExitCode != report.ExitFail || kinds[effect.KindPostgres] == 0 || kinds[effect.KindOpaque] > 0 {
+		t.Errorf("exit %d, effect kinds %v: want the planted consumer's FAIL reported in %s effects, none %s"+
+			"\nstdout:\n%s", r.ExitCode, kinds, effect.KindPostgres, effect.KindOpaque, r.Stdout)
+	}
+}
+
+// effectKinds counts the kinds of the effects a report prints beneath its findings. Only an effect
+// line is read: the report's other text may name a kind, as the host-alias disclosure names opaque.
+func effectKinds(stdout string) map[effect.Kind]int {
+	// The labels the report puts before an effect; the clean run's summary line reads "Clean run:".
+	const clean, mutated = "clean", "mutated"
+
+	kinds := map[effect.Kind]int{}
+
+	for text := range strings.Lines(stdout) {
+		label, rendered, ok := strings.Cut(text, " run: ")
+		label = strings.TrimSpace(label)
+
+		if fields := strings.Fields(rendered); ok && (label == clean || label == mutated) && len(fields) > 0 {
+			kinds[effect.Kind(fields[0])]++
+		}
+	}
+
+	return kinds
 }

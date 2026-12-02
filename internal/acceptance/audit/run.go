@@ -107,6 +107,8 @@ type Invocation struct {
 	// Unbounded runs beside the bound on provisioning invocations: for a test whose checks must
 	// overlap, which a queue for the bound could keep apart.
 	Unbounded bool
+	// Cgo runs the build made with cgo on, a dynamically linked artifact, instead of the static one.
+	Cgo bool
 }
 
 // Result is what one invocation did.
@@ -297,6 +299,10 @@ func invoke(t *testing.T, inv Invocation) (Result, []string) {
 // writing there. A reference or refusal invocation never writes into that directory.
 func (s *session) binary(t *testing.T) string {
 	t.Helper()
+
+	if s.inv.Cgo {
+		return s.engine.CgoBinary(t, stutterPkg)
+	}
 
 	dir := os.Getenv(CoverDirVariable)
 	if dir == "" || !slices.Contains(s.inv.Args, "--compose") {

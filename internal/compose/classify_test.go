@@ -182,13 +182,47 @@ func TestAHandshakePromotesAnOpaqueEndpoint(t *testing.T) {
 	found, _ := endpoint(store, 5433)
 
 	if store.Role != compose.RoleDatastore || found.Protocol != compose.ProtocolPG || found.Evidence != "handshake" ||
-		store.Answers[5433] != pg.AnswerPostgres {
+		store.Answers[5433] != pg.AnswerPostgres || !slices.Equal(store.Promoted(), []uint16{5433}) {
 		t.Errorf("store after the handshake = %+v, want a datastore promoted by the handshake", store)
 	}
 
 	none := classify(t, model, nil, map[string]map[uint16]pg.Answer{storeService: {5433: pg.AnswerNone}})
-	if dep := dependency(t, none, storeService); dep.Role != compose.RoleOther {
-		t.Errorf("store answering none = %+v, want it left other", dep)
+	if dep := dependency(t, none, storeService); dep.Role != compose.RoleOther || len(dep.Promoted()) != 0 {
+		t.Errorf("store answering none = %+v, want it left other, nothing promoted", dep)
+	}
+}
+
+// A port declared opaque is still asked, and its Postgres answer changes nothing: the report must not
+// call it promoted while its effects stay opaque.
+func TestADeclaredOpaquePortAnsweringPostgresIsNotPromoted(t *testing.T) {
+	t.Parallel()
+
+	file := declaring(t, t.TempDir(), "override.yaml")
+	run := &fakeRun{whole: func([]string) ([]byte, int, error) {
+		return []byte(`{"name": "shop", "services": {
+			"api": {"networks": {"default": null}},
+			"store": {"expose": ["5433"], "networks": {"default": null}},
+			"bus": {"expose": ["4222"], "networks": {"default": null}}
+		}, "x-stutter": {"endpoints": {"store": {"5433": "opaque"}}}}`), 0, nil
+	}}
+
+	model, err := compose.Parse(t.Context(), run.run, compose.Inputs{Service: target, Files: []string{file}})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+
+	want := map[string][]uint16{storeService: {5433}}
+	if got := classify(t, model, nil, nil).Candidates(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Candidates = %v, want store's declared-opaque 5433 asked", got)
+	}
+
+	store := dependency(t, classify(t, model, nil, map[string]map[uint16]pg.Answer{
+		storeService: {5433: pg.AnswerPostgres},
+	}), storeService)
+	found, _ := endpoint(store, 5433)
+
+	if found.Protocol != compose.ProtocolOpaque || len(store.Promoted()) != 0 {
+		t.Errorf("store = %+v, Promoted %v: want 5433 left opaque and nothing promoted", store, store.Promoted())
 	}
 }
 

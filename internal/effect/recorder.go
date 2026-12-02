@@ -256,7 +256,7 @@ func (r *Recorder) LateCount() int {
 
 func (r *Recorder) hash(raw string) string {
 	mac := hmac.New(sha256.New, r.hashKey)
-	mac.Write([]byte(raw))
+	_, _ = mac.Write([]byte(raw)) // A hash never returns a write error.
 
 	return hex.EncodeToString(mac.Sum(nil))
 }

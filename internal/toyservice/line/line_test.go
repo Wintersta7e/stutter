@@ -213,7 +213,10 @@ func TestLineKnobsChangeItsLifecycle(t *testing.T) {
 		}
 
 		select {
-		case <-done:
+		case err := <-done:
+			if err == nil {
+				t.Error("Serve() after its one INCR returned nil, want its exit-after stop")
+			}
 		case <-time.After(5 * time.Second):
 			t.Error("Serve() kept serving after its one INCR")
 		}

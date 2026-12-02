@@ -113,7 +113,7 @@ func (e *Engine) settleRetiring(ctx context.Context) {
 
 	for name, done := range running {
 		select {
-		case <-done:
+		case <-done: //nolint:errcheck // the outcome is not the teardown's, as above.
 			e.mu.Lock()
 			delete(e.retiring, name)
 			e.mu.Unlock()

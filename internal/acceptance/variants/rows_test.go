@@ -33,7 +33,7 @@ func allCases() []Case {
 		egressCases(),
 		[]Case{
 			killedDependencyCase(), failingJobCase(), pgVolumeCase(), foreignConnectionCase(), corpusCase(),
-			interruptCase(),
+			interruptCase(), cgoCase(),
 		},
 	)
 }

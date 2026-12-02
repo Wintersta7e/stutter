@@ -62,7 +62,7 @@ func (m *Model) Refusals(started []string, labelNS string, prints Prints) error 
 			first := slices.MinFunc(found, func(a, b *Refusal) int { return cmp.Compare(a.Key, b.Key) })
 			first.Service = name
 
-			return first
+			return first //nolint:wrapcheck // this package's own *Refusal; slices.MinFunc only picks it.
 		}
 	}
 

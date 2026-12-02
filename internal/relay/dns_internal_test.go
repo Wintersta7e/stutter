@@ -334,8 +334,8 @@ func TestTheSignalRecordPrecedesTheAnswer(t *testing.T) {
 	go func() { replies <- awaitReply(ends.dialled) }()
 
 	select {
-	case <-replies:
-		t.Fatal("answer arrived before the signal record was read")
+	case err := <-replies:
+		t.Fatalf("answer arrived before the signal record was read (read: %v)", err)
 	case <-time.After(2 * time.Second):
 	}
 

@@ -291,8 +291,8 @@ func treeHash(t *testing.T, dir string) string {
 			return readErr
 		}
 
-		sum.Write([]byte(rel + "\x00" + strconv.Itoa(len(content)) + "\x00"))
-		sum.Write(content)
+		_, _ = sum.Write([]byte(rel + "\x00" + strconv.Itoa(len(content)) + "\x00"))
+		_, _ = sum.Write(content)
 
 		return nil
 	})

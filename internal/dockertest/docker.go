@@ -63,6 +63,7 @@ const (
 	verbPort
 	verbInfo
 	verbSave
+	verbExport
 	verbLoad
 	verbRemove
 	verbNetworkRemove
@@ -105,6 +106,7 @@ func decoyVerbs() []verb {
 			"info", "--format", "{{range .ClientInfo.Plugins}}{{.Name}}\t{{.Path}}\t{{.Version}}\n{{end}}",
 		}},
 		verbSave:          {prefix: []string{"save"}},
+		verbExport:        {prefix: []string{"export"}},
 		verbLoad:          {prefix: []string{"load", "--quiet"}, mutates: true},
 		verbRemove:        {prefix: []string{"rm", "-f", "-v"}, mutates: true},
 		verbNetworkRemove: {prefix: []string{"network", "rm"}, mutates: true},
@@ -250,6 +252,14 @@ func (d *Docker) Import(tb testing.TB, layer io.Reader, ref string, changes []st
 	d.own(tb, ObjectImage, id)
 
 	return id
+}
+
+// Export writes a container's filesystem to w as one tar, which Import turns back into an image that
+// keeps none of the original image's configuration.
+func (d *Docker) Export(tb testing.TB, id string, w io.Writer) {
+	tb.Helper()
+
+	d.must(tb, call{verb: verbExport, args: []string{id}, stdout: w})
 }
 
 // Create creates a container, pulling its image first only when the engine does not hold it; it

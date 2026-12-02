@@ -66,6 +66,9 @@ func targetQueries() []string {
 
 // Call is one Engine API call the recorder forwarded.
 type Call struct {
+	// At is when the call reached the recorder. It carries the monotonic reading, so only subtract it
+	// from another time taken in this process.
+	At time.Time
 	// Query holds only the target-naming query values.
 	Query url.Values
 	// Method and Path are the request's, the API version prefix included.
@@ -365,6 +368,7 @@ func (r *Recorder) handler(next http.Handler) http.Handler {
 func (r *Recorder) begin(req *http.Request) int {
 	cl := classify(req.Method, req.URL.Path, req.URL.Query())
 	c := Call{
+		At:     time.Now(),
 		Method: req.Method, Path: req.URL.Path, Query: keep(req.URL.Query()), Targets: cl.targets,
 		Mutating: cl.mutating, Prune: cl.prune, BuildChannel: cl.buildChannel,
 	}

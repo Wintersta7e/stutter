@@ -75,6 +75,14 @@ func (e Engine) CoveredBinary(tb testing.TB, pkg string) string {
 	return processBuilder.binary(tb, pkg, e.Arch(), "COVER=1")
 }
 
+// CgoBinary is Binary built by the same recipe with cgo on (CGO=1): a dynamically linked artifact, for
+// the test proving the product refuses to run as one. It is built once per test process.
+func (e Engine) CgoBinary(tb testing.TB, pkg string) string {
+	tb.Helper()
+
+	return processBuilder.binary(tb, pkg, e.Arch(), "CGO=1")
+}
+
 // binary builds pkg once per set of extra make arguments, or fails r with the first build's error.
 func (b *builder) binary(r reporter, pkg, arch string, extra ...string) string {
 	r.Helper()
