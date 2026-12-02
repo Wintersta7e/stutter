@@ -181,6 +181,23 @@ func (c *classifier) applyAnswers(name string, set endpointSet) error {
 	return nil
 }
 
+// Promoted returns, sorted, the ports the Postgres handshake promoted to Postgres. It reads the
+// endpoints, not the answers: a port declared opaque is asked too, and its Postgres answer changes
+// nothing.
+func (d Dependency) Promoted() []uint16 {
+	var ports []uint16
+
+	for _, found := range d.Endpoints {
+		if found.Evidence == evidenceHandshake {
+			ports = append(ports, found.Port)
+		}
+	}
+
+	slices.Sort(ports)
+
+	return ports
+}
+
 // ensureRolePort gives a bus or a datastore its role's default port with the role's protocol, when
 // no endpoint carries that protocol yet.
 func ensureRolePort(set endpointSet, role Role, evidence string) {

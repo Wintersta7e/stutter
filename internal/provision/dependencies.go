@@ -12,7 +12,6 @@ import (
 
 	"github.com/Wintersta7e/stutter/internal/compose"
 	"github.com/Wintersta7e/stutter/internal/harness"
-	"github.com/Wintersta7e/stutter/internal/proxy/pg"
 )
 
 // The two paths a started dependency is seeded and restored on.
@@ -175,7 +174,7 @@ func NewDependencies(cfg DependencyConfig) (*Dependencies, error) {
 	for _, dep := range started {
 		d.started[dep.Service] = &dependency{
 			dep: dep, image: cfg.Images[dep.Service],
-			record: SeedRecord{Service: dep.Service, Path: pathOf(dep), Promoted: promoted(dep)},
+			record: SeedRecord{Service: dep.Service, Path: pathOf(dep), Promoted: dep.Promoted()},
 		}
 		names = append(names, dep.Service)
 	}
@@ -247,21 +246,6 @@ func pathOf(dep compose.Dependency) string {
 	}
 
 	return PathOther
-}
-
-// promoted are the ports a handshake answered as Postgres.
-func promoted(dep compose.Dependency) []uint16 {
-	var ports []uint16
-
-	for port, answer := range dep.Answers {
-		if answer == pg.AnswerPostgres {
-			ports = append(ports, port)
-		}
-	}
-
-	slices.Sort(ports)
-
-	return ports
 }
 
 // endpointKeys are the started dependencies' endpoint keys, split by the proxy that serves them: a
