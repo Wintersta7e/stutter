@@ -1,7 +1,20 @@
 package variants_test
 
 import (
+	"bytes"
+	"cmp"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/binary"
 	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +27,7 @@ import (
 	"github.com/Wintersta7e/stutter/internal/acceptance/audit"
 	"github.com/Wintersta7e/stutter/internal/acceptance/identity"
 	"github.com/Wintersta7e/stutter/internal/dockertest"
+	"github.com/Wintersta7e/stutter/internal/effect"
 	"github.com/Wintersta7e/stutter/internal/harness"
 	"github.com/Wintersta7e/stutter/internal/provision/rules"
 	"github.com/Wintersta7e/stutter/internal/report"
@@ -791,4 +805,152 @@ func TestAHalfClosedRequestGetsItsReplyThroughTheRelay(t *testing.T) {
 	default:
 		t.Errorf("exit %d with no host mode rendered: the check never reached its topology\n%s", r.ExitCode, r.Stdout)
 	}
+}
+
+// Postgres's own values these tests use: its port, the SSLRequest code, and the answer of a server
+// that accepts encryption.
+const (
+	postgresPort    = 5432
+	sslRequestCode  = 80877103
+	sslRequestBytes = 8
+	acceptsTLS      = 'S'
+	dialLimit       = 5 * time.Second
+)
+
+// tlsEntrypoint gives the server the certificate the test wrote, owned as Postgres demands of a key,
+// and starts it with TLS on.
+const tlsEntrypoint = "install -o postgres -g postgres -m 0600 /tls/server.key /tmp/server.key && " +
+	"install -o postgres -g postgres -m 0644 /tls/server.crt /tmp/server.crt && " +
+	"exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/server.crt -c ssl_key_file=/tmp/server.key"
+
+// tlsVariant is a toy copy whose database serves TLS, with a self-signed certificate, and whose target
+// connects with sslmode — the client's default when empty.
+func tlsVariant(t *testing.T, sslmode string) (audit.Project, string) {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	template := x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "db"}, DNSNames: []string{"db"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+
+	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	private, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dsn := "postgres://toy:${TOY_DB_PASSWORD:-toy}@db:5432/toy"
+	if sslmode != "" {
+		dsn += "?sslmode=" + sslmode
+	}
+
+	project, path := overlay(t, "tls-"+cmp.Or(sslmode, "default"), "services:\n  db:\n"+
+		"    entrypoint: [\"sh\", \"-c\", \""+tlsEntrypoint+"\"]\n    volumes:\n      - ./tls:/tls:ro\n"+
+		"  app:\n    environment:\n      DATABASE_URL: "+dsn+"\n")
+	project.Write(t, "tls/server.crt", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})))
+	project.Write(t, "tls/server.key", string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: private})))
+
+	return project, path
+}
+
+// sslAnswer sends addr Postgres's SSLRequest directly and returns the one byte it answers.
+func sslAnswer(t *testing.T, addr string) (byte, error) {
+	t.Helper()
+
+	conn, err := (&net.Dialer{Timeout: dialLimit}).DialContext(t.Context(), "tcp", addr)
+	if err != nil {
+		return 0, fmt.Errorf("dial %s: %w", addr, err)
+	}
+
+	defer func() { _ = conn.Close() }()
+
+	if err = conn.SetDeadline(time.Now().Add(dialLimit)); err != nil {
+		return 0, fmt.Errorf("deadline: %w", err)
+	}
+
+	request := binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, sslRequestBytes), sslRequestCode)
+	if _, err = conn.Write(request); err != nil {
+		return 0, fmt.Errorf("send the SSLRequest: %w", err)
+	}
+
+	answer := make([]byte, 1)
+	if _, err = io.ReadFull(conn, answer); err != nil {
+		return 0, fmt.Errorf("read the answer: %w", err)
+	}
+
+	return answer[0], nil
+}
+
+func TestPostgresTLSThroughTheBinary(t *testing.T) {
+	t.Parallel()
+
+	t.Run("default-client", func(t *testing.T) {
+		t.Parallel()
+
+		project, path := tlsVariant(t, "")
+		docker := dockertest.Require(t).Docker(t)
+
+		var (
+			mu      sync.Mutex
+			answers []byte
+		)
+
+		// Before every start the restored database is asked directly: it must offer TLS, or the variant
+		// proves nothing about a proxy that never lets the request through.
+		r := audit.Run(t, audit.Invocation{
+			Project: &project, Expect: audit.Provisions, Args: project.Args("check", []string{path}, planted()...),
+			BeforeStart: func(id string) {
+				labels := labelsOf(t, docker, id)
+				if labels[rules.LabelKind] != string(rules.KindTarget) {
+					return
+				}
+
+				for _, restore := range containersOf(t, docker, labels[rules.LabelCheck], rules.KindRestore, "db") {
+					answer, err := sslAnswer(t, docker.Port(t, restore, postgresPort).String())
+					if err != nil {
+						t.Errorf("ask the restored database: %v", err)
+
+						continue
+					}
+
+					mu.Lock()
+
+					answers = append(answers, answer)
+
+					mu.Unlock()
+				}
+			},
+		})
+
+		t.Logf("SSLRequest answers of the restored database before each start=%q", answers)
+
+		if len(answers) == 0 || bytes.Count(answers, []byte{acceptsTLS}) != len(answers) {
+			t.Errorf("the restored database answered %q, want %q before every start", answers, acceptsTLS)
+		}
+
+		if r.ExitCode != report.ExitFail || !strings.Contains(r.Stdout, string(effect.KindPostgres)) {
+			t.Errorf("exit %d, want the planted consumer's FAIL reporting %s effects\nstdout:\n%s\nstderr:\n%s",
+				r.ExitCode, effect.KindPostgres, r.Stdout, r.Stderr)
+		}
+	})
+
+	t.Run("require-client", func(t *testing.T) {
+		t.Parallel()
+
+		project, path := tlsVariant(t, "require")
+		r := audit.Run(t, audit.Invocation{
+			Project: &project, Expect: audit.Provisions, Args: project.Args("check", []string{path}, planted()...),
+		})
+		exitNaming(t, r, report.ExitSetupError, "db", "sslmode")
+	})
 }
